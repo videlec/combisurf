@@ -1,0 +1,1077 @@
+r"""
+Picture of a surface mesh in space
+
+A :class:`SpatialPlot` draws a :class:`~combisurf.surface_mesh.SurfaceMesh`
+on coordinates given for each of its points: the faces are shaded triangles,
+the edges are segments, the vertices are dots. The picture is a static SVG:
+the triangles, the segments and the dots are sorted together from the back to
+the front (the painter's algorithm) and projected orthogonally, and no
+dependency is needed to write it.
+
+The coordinates are not computed here. A face is seen from its front side
+where its boundary is read counterclockwise, and from its back side
+otherwise; the two sides have their own colours.
+
+EXAMPLES::
+
+    sage: from combisurf import OrientedMap
+    sage: from combisurf.surface_mesh import SurfaceMesh
+    sage: from combisurf.spatial_plot import SpatialPlot
+    sage: m = OrientedMap(fp="(0,1,2)(~0,3,4)(~1,~4,5)(~2,~5,~3)")
+    sage: mesh = SurfaceMesh(m)
+    sage: import numpy as np
+    sage: corners = np.array([(1, 1, 1), (1, -1, -1), (-1, 1, -1), (-1, -1, 1)]).T
+    sage: pos = np.zeros((3, 8))
+    sage: pos[:, :4] = corners
+    sage: for f in range(4):
+    ....:     ts = mesh.triangles()[mesh.triangle_faces() == f]
+    ....:     c = pos[:, sorted(set(ts[:, 1].tolist()))].mean(axis=1)
+    ....:     pos[:, mesh.face_centre(f)] = 1.2 * c
+    sage: P = SpatialPlot(mesh, pos)
+    sage: P
+    Spatial plot of a surface mesh with 8 points, 6 segments and 12 triangles
+    sage: P.svg()[:62]
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 600">'
+"""
+# ****************************************************************************
+#  This file is part of combisurf
+#
+#       Copyright (C) 2026 Vincent Delecroix
+#
+#  This program is free software; you can redistribute it and/or
+#  modify it under the terms of the GNU General Public License
+#  as published by the Free Software Foundation; either version 2
+#  of the License, or (at your option) any later version.
+#
+#  This program is distributed in the hope that it will be useful,
+#  but WITHOUT ANY WARRANTY; without even the implied warranty of
+#  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+#  GNU General Public License for more details.
+#
+#  You should have received a copy of the GNU General Public License
+#  along with this program; if not, write to the Free Software
+#  Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
+# ****************************************************************************
+
+import copy
+import numbers
+import operator
+from collections.abc import Iterable
+
+import numpy as np
+
+from sage.plot.colors import Color
+
+# The two sides of a face and the edges.
+FRONT_COLOR = (0.80, 0.62, 0.90)
+BACK_COLOR = (0.95, 0.80, 0.55)
+EDGE_COLOR = "#26002e"
+VERTEX_COLOR = "#0d000f"
+
+# Widths are in units of the picture normalised into the unit ball (the
+# sizes of ``Graph.plot3d``), which is 300 user units of the SVG.
+#
+# An edge of 0.003 (0.9 user unit) is seen as a line on the coarse meshes
+# and does not hide the triangles on the fine ones. A dot of radius 0.008
+# (2.4 user units) is clearly wider than an edge, so that the vertices are
+# told from the bends of the edges, and on a map with thousands of vertices
+# the dots still leave the faces visible.
+DEFAULT_EDGE_SIZE = 0.003
+DEFAULT_VERTEX_SIZE = 0.008
+
+# Width of the stroke, in user units, that hides the seams (gaps of
+# antialiasing) between two opaque triangles.
+SEAM_WIDTH = 0.5
+
+_LIGHT = np.array([0.3, 0.4, 0.86])
+_LIGHT = _LIGHT / np.linalg.norm(_LIGHT)
+
+SIZE = 600
+
+DEFAULT_STYLE = {
+    "face_colors": FRONT_COLOR,
+    "edge_colors": EDGE_COLOR,
+    "vertex_colors": VERTEX_COLOR,
+    "two_sided": BACK_COLOR,
+    "face_opacity": 1,
+    "edge_size": DEFAULT_EDGE_SIZE,
+    "vertex_size": DEFAULT_VERTEX_SIZE,
+    "shading": True,
+    "hidden_faces": None,
+}
+
+# The keys that are one value for all cells, or a dictionary from values to
+# lists of cells.
+CELL_KEYS = ("face_colors", "edge_colors", "vertex_colors", "two_sided",
+             "face_opacity", "edge_size", "vertex_size")
+
+# A product of two 3 x 3 matrices of doubles has an error of a few units of
+# the last place; the margin allows a rotation composed of several others.
+ROTATION_TOLERANCE = 64 * 2.0 ** -52
+
+
+def rotation_matrix(elevation, azimuth):
+    r"""
+    Return the rotation of the view of the given angles.
+
+    INPUT:
+
+    - ``elevation``, ``azimuth`` -- the angles in degrees: the rotation of
+      angle ``azimuth`` around the third axis, then the rotation of angle
+      ``elevation`` around the first axis
+
+    OUTPUT: a 3 x 3 array
+
+    EXAMPLES::
+
+        sage: from combisurf.spatial_plot import rotation_matrix
+        sage: rotation_matrix(0, 0).tolist()
+        [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
+        sage: rotation_matrix(90, 0).round(12).tolist()
+        [[1.0, 0.0, 0.0], [0.0, 0.0, -1.0], [0.0, 1.0, 0.0]]
+    """
+    a, e = np.radians(azimuth), np.radians(elevation)
+    rz = np.array([[np.cos(a), -np.sin(a), 0], [np.sin(a), np.cos(a), 0],
+                   [0, 0, 1]])
+    rx = np.array([[1, 0, 0], [0, np.cos(e), -np.sin(e)],
+                   [0, np.sin(e), np.cos(e)]])
+    return rx @ rz
+
+
+def project_and_sort(points, triangles, segments, dots, rotation):
+    r"""
+    Return the rotated points and the order in which to draw the primitives.
+
+    The points are centred on the centre of their bounding box and scaled
+    into the unit ball, then rotated. The primitives are the triangles, the
+    segments and the dots, in this order: the order returned is a
+    permutation of ``range(len(triangles) + len(segments) + len(dots))``,
+    from the back to the front. The depth of a triangle is the mean third
+    coordinate of its points. A segment is drawn right after the frontmost
+    of the triangles that have it as a side, and a dot right after the
+    frontmost of the triangles and segments that contain its point: its
+    depth is the largest of its own mean depth and of theirs, and at equal
+    depth triangles come first, then segments, then dots. An edge then
+    lies above the faces it bounds and is not lifted above the faces in
+    front of them, as a shift of every segment towards the eye by one
+    constant would do on a coarse mesh (or fail to do on a fine one).
+
+    INPUT:
+
+    - ``points`` -- an array of shape ``(3, n)``
+
+    - ``triangles`` -- an integer array of shape ``(t, 3)`` of indices of
+      points
+
+    - ``segments`` -- an integer array of shape ``(s, 2)``
+
+    - ``dots`` -- an integer array of shape ``(d,)`` of indices of points
+
+    - ``rotation`` -- a 3 x 3 array, applied to the column of the
+      coordinates of each point
+
+    OUTPUT: a pair ``(order, projected)``; ``projected`` is an array of
+    shape ``(3, n)``: the first two rows are the plane of the picture and the
+    third one is the depth, the larger the nearer to the eye
+
+    EXAMPLES::
+
+        sage: import numpy as np
+        sage: from combisurf.spatial_plot import project_and_sort
+        sage: pts = np.array([[0., 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]])
+        sage: tri = np.array([[0, 1, 2]])
+        sage: seg = np.array([[0, 3]])
+        sage: order, proj = project_and_sort(pts, tri, seg, np.array([3]),
+        ....:                                np.eye(3))
+        sage: order.tolist()
+        [0, 1, 2]
+        sage: proj.shape
+        (3, 4)
+
+    TESTS:
+
+    A segment behind a triangle that it does not bound stays behind it, and
+    the side of a triangle comes after it, even when the triangle leans
+    towards the eye::
+
+        sage: pts = np.array([[0., 2, 0, 0, 1], [0, 0, 2, 0, 1],
+        ....:                 [0, 0, 0, 1, -1]])
+        sage: tri = np.array([[3, 1, 2]])
+        sage: seg = np.array([[1, 2], [4, 0]])
+        sage: order, _ = project_and_sort(pts, tri, seg, np.array([], dtype=int),
+        ....:                             np.eye(3))
+        sage: order.tolist()
+        [2, 0, 1]
+    """
+    p = np.asarray(points, dtype=float).T
+    triangles = np.asarray(triangles, dtype=np.int64).reshape(-1, 3)
+    segments = np.asarray(segments, dtype=np.int64).reshape(-1, 2)
+    dots = np.asarray(dots, dtype=np.int64).reshape(-1)
+    n = len(p)
+    p = p - (p.max(axis=0) + p.min(axis=0)) / 2
+    radius = np.linalg.norm(p, axis=1).max()
+    if radius > 0:
+        p = p / radius
+    p = p @ np.asarray(rotation, dtype=float).T
+    z = p[:, 2]
+    tdepth = z[triangles].mean(axis=1)
+
+    # The segment of each side of a triangle, found by the unordered pair of
+    # its points.
+    sdepth = z[segments].mean(axis=1)
+    if len(segments) and len(triangles):
+        skey = segments.min(axis=1) * n + segments.max(axis=1)
+        sorder = np.argsort(skey, kind="stable")
+        sorted_keys = skey[sorder]
+        for i, j in ((0, 1), (1, 2), (2, 0)):
+            a, b = triangles[:, i], triangles[:, j]
+            tkey = np.minimum(a, b) * n + np.maximum(a, b)
+            k = np.minimum(np.searchsorted(sorted_keys, tkey),
+                           len(sorted_keys) - 1)
+            hit = sorted_keys[k] == tkey
+            np.maximum.at(sdepth, sorder[k[hit]], tdepth[hit])
+
+    # The frontmost triangle or segment at each point.
+    front = np.full(n, -np.inf)
+    for j in range(3):
+        np.maximum.at(front, triangles[:, j], tdepth)
+    for j in range(2):
+        np.maximum.at(front, segments[:, j], sdepth)
+    ddepth = np.maximum(z[dots], front[dots])
+
+    depth = np.concatenate([tdepth, sdepth, ddepth])
+    kind = np.concatenate([np.zeros(len(triangles), dtype=np.int64),
+                           np.ones(len(segments), dtype=np.int64),
+                           np.full(len(dots), 2, dtype=np.int64)])
+    order = np.lexsort((kind, depth))
+    return order, np.ascontiguousarray(p.T)
+
+
+def _is_index(x):
+    # Python, numpy and Sage integers are registered as ``numbers.Integral``;
+    # a Sage real has an ``__index__`` that raises, so the presence of that
+    # method does not tell an integer.
+    return isinstance(x, numbers.Integral)
+
+
+def _is_cell_list(x):
+    return isinstance(x, Iterable) and not isinstance(x, (str, bytes, dict))
+
+
+def _cell_values(key, value, n, parse, default):
+    r"""
+    Return the list of the ``n`` parsed values of the style ``key``.
+
+    ``value`` is one value for all cells, or a dictionary from values to
+    lists of cells; the cells that are not listed get ``default``.
+    """
+    if not isinstance(value, dict):
+        return [parse(key, value)] * n
+    out = [default] * n
+    seen = set()
+    for v, cells in value.items():
+        pv = parse(key, v)
+        if not _is_cell_list(cells):
+            raise ValueError("%s: the cells of %r must be given as a list, got %r"
+                             % (key, v, cells))
+        for c in cells:
+            if not _is_index(c):
+                raise ValueError("%s: %r is not a cell index" % (key, c))
+            c = operator.index(c)
+            if not 0 <= c < n:
+                raise ValueError("%s: the cell %d is not between 0 and %d"
+                                 % (key, c, n - 1))
+            if c in seen:
+                raise ValueError("%s: the cell %d is listed twice" % (key, c))
+            seen.add(c)
+            out[c] = pv
+    return out
+
+
+def _parse_color(key, v):
+    return tuple(Color(v).rgb())
+
+
+def _parse_back(key, v):
+    if v is False:
+        return None
+    if v is True:
+        return BACK_COLOR
+    return tuple(Color(v).rgb())
+
+
+def _parse_opacity(key, v):
+    v = float(v)
+    if not 0 <= v <= 1:
+        raise ValueError("%s must be between 0 and 1, got %s" % (key, v))
+    return v
+
+
+def _parse_size(key, v):
+    v = float(v)
+    if not v >= 0 or v == float("inf"):
+        raise ValueError("%s must be finite and non-negative, got %s"
+                         % (key, v))
+    return v
+
+
+_PARSERS = {
+    "face_colors": _parse_color,
+    "edge_colors": _parse_color,
+    "vertex_colors": _parse_color,
+    "two_sided": _parse_back,
+    "face_opacity": _parse_opacity,
+    "edge_size": _parse_size,
+    "vertex_size": _parse_size,
+}
+
+
+def mesh_cell_counts(mesh):
+    r"""
+    Return the numbers of vertices, edges and faces of the map of ``mesh``.
+
+    EXAMPLES::
+
+        sage: from combisurf import OrientedMap
+        sage: from combisurf.surface_mesh import SurfaceMesh
+        sage: from combisurf.spatial_plot import mesh_cell_counts
+        sage: m = OrientedMap(fp="(0,1,2)(~0,3,4)(~1,~4,5)(~2,~5,~3)")
+        sage: mesh_cell_counts(SurfaceMesh(m))
+        (4, 6, 4)
+    """
+    dims = mesh.point_dimensions()
+    nv = int((dims == 0).sum())
+    nf = int((dims == 2).sum())
+    ne = int(mesh.segment_edges().max()) + 1
+    return nv, ne, nf
+
+
+def resolve_style(mesh, style):
+    r"""
+    Return the style of ``style`` as one array per key and per cell.
+
+    INPUT:
+
+    - ``mesh`` -- a :class:`~combisurf.surface_mesh.SurfaceMesh`
+
+    - ``style`` -- a dictionary of the keys of :class:`SpatialPlot` that are
+      given by cell (the others are ignored), all present
+
+    OUTPUT: a dictionary of arrays, with one row per face, per edge or per
+    vertex of the map:
+
+    - ``"face_rgb"``, ``"back_rgb"`` -- the colours of the two sides of the
+      faces, arrays of shape ``(nf, 3)``; the back colour is the front one
+      where ``two_sided`` is ``False``
+    - ``"face_opacity"`` -- an array of length ``nf``
+    - ``"edge_rgb"`` -- shape ``(ne, 3)``; ``"edge_size"`` -- length ``ne``
+    - ``"vertex_rgb"`` -- shape ``(nv, 3)``; ``"vertex_size"`` -- length
+      ``nv``
+
+    EXAMPLES::
+
+        sage: from combisurf import OrientedMap
+        sage: from combisurf.surface_mesh import SurfaceMesh
+        sage: from combisurf.spatial_plot import resolve_style, DEFAULT_STYLE
+        sage: m = OrientedMap(fp="(0,1,2)(~0,3,4)(~1,~4,5)(~2,~5,~3)")
+        sage: style = dict(DEFAULT_STYLE, face_opacity={0.5: [1]})
+        sage: r = resolve_style(SurfaceMesh(m), style)
+        sage: r["face_opacity"].tolist()
+        [1.0, 0.5, 1.0, 1.0]
+        sage: r["edge_rgb"].shape
+        (6, 3)
+    """
+    nv, ne, nf = mesh_cell_counts(mesh)
+    cells = {"face_colors": nf, "edge_colors": ne, "vertex_colors": nv,
+             "two_sided": nf, "face_opacity": nf, "edge_size": ne,
+             "vertex_size": nv}
+    default = {k: _PARSERS[k](k, DEFAULT_STYLE[k]) for k in CELL_KEYS}
+    values = {k: _cell_values(k, style[k], cells[k], _PARSERS[k], default[k])
+              for k in CELL_KEYS}
+    face_rgb = np.array(values["face_colors"], dtype=float).reshape(nf, 3)
+    back_rgb = face_rgb.copy()
+    for f, c in enumerate(values["two_sided"]):
+        if c is not None:
+            back_rgb[f] = c
+    return {
+        "face_rgb": face_rgb,
+        "back_rgb": back_rgb,
+        "face_opacity": np.array(values["face_opacity"], dtype=float),
+        "edge_rgb": np.array(values["edge_colors"], dtype=float).reshape(ne, 3),
+        "edge_size": np.array(values["edge_size"], dtype=float),
+        "vertex_rgb": np.array(values["vertex_colors"], dtype=float).reshape(nv, 3),
+        "vertex_size": np.array(values["vertex_size"], dtype=float),
+    }
+
+
+def _hex(rgb):
+    return "#%02x%02x%02x" % tuple(
+        min(255, max(0, int(255 * v + 0.5))) for v in rgb)
+
+
+class SpatialPlot:
+    r"""
+    The picture of a surface mesh on given coordinates.
+
+    The picture is a static SVG. The front side of a face is the one from
+    which its boundary is seen counterclockwise (the triangle ``[centre,
+    start, end]`` of the mesh has its normal ``(start - centre) x (end -
+    centre)`` towards the eye). A fixed light gives a flat shading to the
+    faces.
+
+    INPUT:
+
+    - ``mesh`` -- a :class:`~combisurf.surface_mesh.SurfaceMesh`
+
+    - ``pos`` -- the coordinates of the points of the mesh, an array-like of
+      shape ``(3, n)`` with ``n = mesh.num_points()``: one row per
+      coordinate, one column per point. It is copied into a read-only float
+      array.
+
+    - ``max_face_degree`` -- ``None`` (default) or an integer; the faces of
+      degree (in the map) above it are very large. It only sets the default
+      of ``hidden_faces``.
+
+    - ``elevation``, ``azimuth`` -- the view in degrees (default 20 and 30)
+
+    - ``face_colors``, ``edge_colors``, ``vertex_colors`` -- the colours of
+      the front side of the faces, of the edges and of the dots of the
+      vertices of the map (anything accepted by
+      :class:`sage.plot.colors.Color`)
+
+    - ``two_sided`` -- the colour of the back side of the faces, or
+      ``False`` for the front colour on both sides
+
+    - ``face_opacity`` -- a number between 0 and 1 (default 1)
+
+    - ``edge_size``, ``vertex_size`` -- the width of the edges and the radius
+      of the dots, in units of the picture normalised into the unit ball;
+      ``vertex_size=0`` draws no dot
+
+    - ``shading`` -- boolean (default ``True``), flat shading on or off
+
+    - ``hidden_faces`` -- ``None`` (default: the faces of degree above
+      ``max_face_degree``, none if it is ``None``), ``False`` (no face),
+      ``True`` (every face: the picture is the graph of the map) or a list
+      of indices of faces (in ``m.faces()``)
+
+    Each of ``face_colors``, ``edge_colors``, ``vertex_colors``,
+    ``two_sided``, ``face_opacity``, ``edge_size`` and ``vertex_size`` is
+    either one value for all cells, or a dictionary from values to lists of
+    cells (indices of vertices, edges or faces of the map). A cell that is
+    not listed keeps the default value; a cell listed twice or out of range
+    raises a :exc:`ValueError`.
+
+    EXAMPLES::
+
+        sage: from combisurf import OrientedMap
+        sage: from combisurf.surface_mesh import SurfaceMesh
+        sage: from combisurf.spatial_plot import SpatialPlot
+        sage: m = OrientedMap(fp="(0,1,2)(~0,3,4)(~1,~4,5)(~2,~5,~3)")
+        sage: mesh = SurfaceMesh(m)
+        sage: import numpy as np
+        sage: corners = [(1, 1, 1), (1, -1, -1), (-1, 1, -1), (-1, -1, 1)]
+        sage: def tetra(mesh):
+        ....:     pos = np.zeros((3, mesh.num_points()))
+        ....:     for v, c in enumerate(corners):
+        ....:         pos[:, v] = c
+        ....:     for f in range(4):
+        ....:         ts = mesh.triangles()[mesh.triangle_faces() == f]
+        ....:         pos[:, mesh.face_centre(f)] = pos[:, sorted(set(ts[:, 1].tolist()))].mean(axis=1) * 1.2
+        ....:     return pos
+        sage: pos = tetra(mesh)
+        sage: P = SpatialPlot(mesh, pos, face_opacity=0.8, hidden_faces=[0])
+        sage: P
+        Spatial plot of a surface mesh with 8 points, 6 segments and 12 triangles
+        sage: P.hidden_faces()
+        [0]
+
+    TESTS:
+
+    The elements of the SVG::
+
+        sage: from xml.etree import ElementTree as ET
+        sage: NS = '{http://www.w3.org/2000/svg}'
+        sage: def count(P):
+        ....:     root = ET.fromstring(P.svg())
+        ....:     return (len(list(root.iter(NS + 'path'))), len(list(root.iter(NS + 'circle'))))
+        sage: count(SpatialPlot(mesh, pos))
+        (18, 4)
+        sage: count(SpatialPlot(mesh, pos, hidden_faces=True))
+        (6, 4)
+        sage: count(SpatialPlot(mesh, pos, hidden_faces=False))
+        (18, 4)
+
+    The front side of every triangle faces outwards, the normal having a
+    positive scalar product with the position of the centre::
+
+        sage: all(np.dot(np.cross(pos[:, a] - pos[:, c], pos[:, b] - pos[:, c]),
+        ....:            pos[:, c]) > 0 for c, a, b in mesh.triangles().tolist())
+        True
+
+    The colours of a cell are found on its elements and on no other::
+
+        sage: P = SpatialPlot(mesh, pos, vertex_colors={'red': [1]},
+        ....:                 edge_colors={'#00ff00': [2]},
+        ....:                 face_colors={'blue': [3]}, shading=False)
+        sage: root = ET.fromstring(P.svg())
+        sage: for tag, attr, key, cell in [('circle', 'data-vertex', 'fill', 1),
+        ....:                              ('path', 'data-edge', 'stroke', 2),
+        ....:                              ('path', 'data-face', 'fill', 3)]:
+        ....:     els = [e for e in root.iter(NS + tag) if e.get(attr) is not None]
+        ....:     mine = {e.get(key) for e in els if e.get(attr) == str(cell)}
+        ....:     others = {e.get(key) for e in els if e.get(attr) != str(cell)}
+        ....:     print(sorted(mine), mine & others)
+        ['#ff0000'] set()
+        ['#00ff00'] set()
+        ['#0000ff'] set()
+
+    Hidden faces leave their triangles out, not their edges::
+
+        sage: P = SpatialPlot(mesh, pos, hidden_faces=[2])
+        sage: root = ET.fromstring(P.svg())
+        sage: [e.get('data-face') for e in root.iter(NS + 'path')].count('2')
+        0
+        sage: len([e for e in root.iter(NS + 'path') if e.get('data-edge') is not None])
+        6
+        sage: SpatialPlot(mesh, pos, max_face_degree=2).hidden_faces()
+        [0, 1, 2, 3]
+        sage: SpatialPlot(mesh, pos, max_face_degree=3).hidden_faces()
+        []
+        sage: SpatialPlot(mesh, pos).hidden_faces()
+        []
+        sage: SpatialPlot(mesh, pos, hidden_faces=True).hidden_faces()
+        [0, 1, 2, 3]
+
+    The style and the view do not change the positions::
+
+        sage: P = SpatialPlot(mesh, pos)
+        sage: before = P.positions().copy()
+        sage: P.set_style(face_colors='red', hidden_faces=[1])
+        sage: P.set_view(rotation=np.eye(3))
+        sage: P.set_view(elevation=3, azimuth=4)
+        sage: _ = P.svg()
+        sage: bool((P.positions() == before).all())
+        True
+        sage: P.positions().flags.writeable
+        False
+        sage: pos[0, 0] = 5
+        sage: bool((P.positions() == before).all())
+        True
+
+    The text is the same at every call and for the same input::
+
+        sage: P.svg() == P.svg()
+        True
+        sage: SpatialPlot(mesh, tetra(mesh)).svg() == SpatialPlot(mesh, tetra(mesh)).svg()
+        True
+
+    A translucent triangle has an opacity and no stroke, an opaque one a
+    stroke of its colour::
+
+        sage: root = ET.fromstring(SpatialPlot(mesh, tetra(mesh), face_opacity=0.5).svg())
+        sage: tri = [e for e in root.iter(NS + 'path') if e.get('data-face') is not None]
+        sage: len(tri), {e.get('fill-opacity') for e in tri}, {e.get('stroke') for e in tri}
+        (12, {'0.5'}, {None})
+        sage: root = ET.fromstring(SpatialPlot(mesh, tetra(mesh)).svg())
+        sage: tri = [e for e in root.iter(NS + 'path') if e.get('data-face') is not None]
+        sage: all(e.get('stroke') == e.get('fill') for e in tri)
+        True
+        sage: {e.get('fill-opacity') for e in tri}
+        {None}
+
+    A finer mesh::
+
+        sage: mesh2 = SurfaceMesh(m, subdivide=2)
+        sage: pos2 = np.array([[np.cos(i) + i % 3, np.sin(2 * i), i * 0.1]
+        ....:                  for i in range(mesh2.num_points())]).T
+        sage: P2 = SpatialPlot(mesh2, pos2)
+        sage: P2
+        Spatial plot of a surface mesh with 20 points, 18 segments and 36 triangles
+        sage: root = ET.fromstring(P2.svg())
+        sage: len(list(root.iter(NS + 'path'))), len(list(root.iter(NS + 'circle')))
+        (54, 4)
+
+    The errors::
+
+        sage: SpatialPlot(mesh, pos[:, :7])
+        Traceback (most recent call last):
+        ...
+        ValueError: pos must have shape (3, 8), got (3, 7)
+        sage: SpatialPlot(mesh, pos.T)
+        Traceback (most recent call last):
+        ...
+        ValueError: pos must have shape (3, 8), got (8, 3)
+        sage: bad = pos.copy(); bad[1, 2] = float('nan')
+        sage: SpatialPlot(mesh, bad)
+        Traceback (most recent call last):
+        ...
+        ValueError: pos must have finite coordinates
+        sage: SpatialPlot(mesh, pos, colour='red')
+        Traceback (most recent call last):
+        ...
+        ValueError: unknown style key 'colour'
+        sage: SpatialPlot(mesh, pos, hidden_faces=[4])
+        Traceback (most recent call last):
+        ...
+        ValueError: hidden_faces: the face 4 is not between 0 and 3
+        sage: SpatialPlot(mesh, pos, face_colors={'red': [0, 1], 'blue': [1]})
+        Traceback (most recent call last):
+        ...
+        ValueError: face_colors: the cell 1 is listed twice
+        sage: SpatialPlot(mesh, pos, edge_colors={'red': [6]})
+        Traceback (most recent call last):
+        ...
+        ValueError: edge_colors: the cell 6 is not between 0 and 5
+        sage: SpatialPlot(mesh, pos, edge_colors={'red': [1.5]})
+        Traceback (most recent call last):
+        ...
+        ValueError: edge_colors: 1.50000000000000 is not a cell index
+        sage: SpatialPlot(mesh, pos, face_colors={'red': 1})
+        Traceback (most recent call last):
+        ...
+        ValueError: face_colors: the cells of 'red' must be given as a list, got 1
+        sage: SpatialPlot(mesh, pos, hidden_faces=2)
+        Traceback (most recent call last):
+        ...
+        ValueError: hidden_faces must be None, True, False or a list of face indices, got 2
+        sage: SpatialPlot(mesh, pos, hidden_faces=['a'])
+        Traceback (most recent call last):
+        ...
+        ValueError: hidden_faces: 'a' is not a face index
+        sage: SpatialPlot(mesh, pos, max_face_degree=2.5)
+        Traceback (most recent call last):
+        ...
+        ValueError: max_face_degree must be None or an integer, got 2.50000000000000
+        sage: P.positions().setflags(write=True)
+        Traceback (most recent call last):
+        ...
+        ValueError: cannot set WRITEABLE flag to True of this array
+        sage: SpatialPlot(mesh, pos, face_opacity=2)
+        Traceback (most recent call last):
+        ...
+        ValueError: face_opacity must be between 0 and 1, got 2.0
+        sage: P.set_view(rotation=2 * np.eye(3))
+        Traceback (most recent call last):
+        ...
+        ValueError: rotation must be orthogonal with determinant 1
+        sage: P.set_view(rotation=np.diag([1, 1, -1]))
+        Traceback (most recent call last):
+        ...
+        ValueError: rotation must be orthogonal with determinant 1
+        sage: P.set_view(elevation=1, rotation=np.eye(3))
+        Traceback (most recent call last):
+        ...
+        ValueError: give either the angles or a rotation, not both
+        sage: P.save("x.pdf")
+        Traceback (most recent call last):
+        ...
+        ValueError: only the extension .svg is supported, got 'x.pdf'
+    """
+    def __init__(self, mesh, pos, max_face_degree=None, elevation=20,
+                 azimuth=30, **style):
+        n = mesh.num_points()
+        pos = np.array(pos, dtype=float)
+        if pos.shape != (3, n):
+            raise ValueError("pos must have shape (3, %d), got %s"
+                             % (n, pos.shape))
+        if not np.isfinite(pos).all():
+            raise ValueError("pos must have finite coordinates")
+        # An array over an immutable ``bytes`` buffer cannot be made writable
+        # again by ``setflags``, unlike an array that owns its data.
+        pos = np.frombuffer(pos.tobytes(), dtype=float).reshape(3, n)
+        if max_face_degree is not None:
+            if not _is_index(max_face_degree):
+                raise ValueError("max_face_degree must be None or an integer, got %r"
+                                 % (max_face_degree,))
+            max_face_degree = operator.index(max_face_degree)
+        self._mesh = mesh
+        self._pos = pos
+        self._max_face_degree = max_face_degree
+        self._elevation = None
+        self._azimuth = None
+        self._rotation = None
+        self._style = dict(DEFAULT_STYLE)
+        self.set_style(**style)
+        self.set_view(elevation=elevation, azimuth=azimuth)
+
+    def _repr_(self):
+        r"""
+        Return a short description of the picture.
+
+        EXAMPLES::
+
+            sage: import numpy as np
+            sage: from combisurf import OrientedMap
+            sage: from combisurf.surface_mesh import SurfaceMesh
+            sage: from combisurf.spatial_plot import SpatialPlot
+            sage: mesh = SurfaceMesh(OrientedMap(vp="(0,1,2)(~0,~2,~1)"))
+            sage: SpatialPlot(mesh, np.arange(24).reshape(3, 8) ** 2)
+            Spatial plot of a surface mesh with 8 points, 6 segments and 12 triangles
+        """
+        return "Spatial plot of a surface mesh with %d points, %d segments and %d triangles" % (
+            self._mesh.num_points(), self._mesh.num_segments(),
+            self._mesh.num_triangles())
+
+    __repr__ = _repr_
+
+    def mesh(self):
+        r"""
+        Return the mesh that is drawn.
+
+        EXAMPLES::
+
+            sage: import numpy as np
+            sage: from combisurf import OrientedMap
+            sage: from combisurf.surface_mesh import SurfaceMesh
+            sage: from combisurf.spatial_plot import SpatialPlot
+            sage: mesh = SurfaceMesh(OrientedMap(vp="(0,1,2)(~0,~2,~1)"))
+            sage: SpatialPlot(mesh, np.arange(24).reshape(3, 8) ** 2).mesh() is mesh
+            True
+        """
+        return self._mesh
+
+    def positions(self):
+        r"""
+        Return the coordinates of the points.
+
+        OUTPUT: a read-only float array of shape ``(3, n)``
+
+        EXAMPLES::
+
+            sage: import numpy as np
+            sage: from combisurf import OrientedMap
+            sage: from combisurf.surface_mesh import SurfaceMesh
+            sage: from combisurf.spatial_plot import SpatialPlot
+            sage: mesh = SurfaceMesh(OrientedMap(vp="(0,1,2)(~0,~2,~1)"))
+            sage: SpatialPlot(mesh, np.arange(24).reshape(3, 8) ** 2).positions().shape
+            (3, 8)
+        """
+        return self._pos
+
+    def set_view(self, elevation=None, azimuth=None, rotation=None):
+        r"""
+        Set the view, by two angles or by a rotation matrix.
+
+        INPUT:
+
+        - ``elevation``, ``azimuth`` -- angles in degrees (see
+          :func:`rotation_matrix`); if only one is given, the other keeps its
+          last value, provided the last view was set by angles
+
+        - ``rotation`` -- an orthogonal 3 x 3 matrix of determinant 1,
+          applied to the coordinates of each point, whose third coordinate
+          is the depth (towards the eye); not together with the angles
+
+        EXAMPLES::
+
+            sage: import numpy as np
+            sage: from combisurf import OrientedMap
+            sage: from combisurf.surface_mesh import SurfaceMesh
+            sage: from combisurf.spatial_plot import SpatialPlot
+            sage: mesh = SurfaceMesh(OrientedMap(vp="(0,1,2)(~0,~2,~1)"))
+            sage: P = SpatialPlot(mesh, np.arange(24).reshape(3, 8) ** 2)
+            sage: P.set_view(elevation=0, azimuth=0)
+            sage: P.view().tolist()
+            [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
+            sage: P.set_view(rotation=[[0, -1, 0], [1, 0, 0], [0, 0, 1]])
+            sage: P.view().tolist()
+            [[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]]
+        """
+        if rotation is not None:
+            if elevation is not None or azimuth is not None:
+                raise ValueError("give either the angles or a rotation, not both")
+            r = np.array(rotation, dtype=float)
+            if r.shape != (3, 3) or not np.isfinite(r).all():
+                raise ValueError("rotation must be a finite 3 x 3 matrix")
+            if (np.abs(r @ r.T - np.eye(3)).max() > ROTATION_TOLERANCE
+                    or abs(np.linalg.det(r) - 1) > ROTATION_TOLERANCE):
+                raise ValueError("rotation must be orthogonal with determinant 1")
+            self._rotation = r
+            self._elevation = self._azimuth = None
+            return
+        if elevation is None and azimuth is None:
+            raise ValueError("give the angles or a rotation")
+        if elevation is None:
+            elevation = self._elevation
+        if azimuth is None:
+            azimuth = self._azimuth
+        if elevation is None or azimuth is None:
+            raise ValueError("the last view was not set by angles: give both angles")
+        self._elevation = float(elevation)
+        self._azimuth = float(azimuth)
+        self._rotation = rotation_matrix(self._elevation, self._azimuth)
+
+    def view(self):
+        r"""
+        Return the rotation matrix of the view.
+
+        OUTPUT: a copy, a 3 x 3 float array
+
+        EXAMPLES::
+
+            sage: import numpy as np
+            sage: from combisurf import OrientedMap
+            sage: from combisurf.surface_mesh import SurfaceMesh
+            sage: from combisurf.spatial_plot import SpatialPlot
+            sage: mesh = SurfaceMesh(OrientedMap(vp="(0,1,2)(~0,~2,~1)"))
+            sage: P = SpatialPlot(mesh, np.arange(24).reshape(3, 8) ** 2, elevation=0, azimuth=90)
+            sage: P.view().round(12).tolist()
+            [[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]]
+        """
+        return self._rotation.copy()
+
+    def set_style(self, **style):
+        r"""
+        Update the given keys of the style, and keep the others.
+
+        INPUT: the style keys of :class:`SpatialPlot`
+
+        EXAMPLES::
+
+            sage: import numpy as np
+            sage: from combisurf import OrientedMap
+            sage: from combisurf.surface_mesh import SurfaceMesh
+            sage: from combisurf.spatial_plot import SpatialPlot
+            sage: mesh = SurfaceMesh(OrientedMap(vp="(0,1,2)(~0,~2,~1)"))
+            sage: P = SpatialPlot(mesh, np.arange(24).reshape(3, 8) ** 2)
+            sage: P.set_style(shading=False, face_colors={'red': [0]})
+            sage: P.style()['shading'], P.style()['face_colors']
+            (False, {'red': [0]})
+            sage: P.style()['two_sided']
+            (0.95, 0.8, 0.55)
+            sage: P.set_style(speed=3)
+            Traceback (most recent call last):
+            ...
+            ValueError: unknown style key 'speed'
+        """
+        for k in style:
+            if k not in DEFAULT_STYLE:
+                raise ValueError("unknown style key %r" % k)
+        new = dict(self._style)
+        new.update(copy.deepcopy(style))
+        resolve_style(self._mesh, new)
+        self._hidden_list(new)
+        self._style = new
+
+    def style(self):
+        r"""
+        Return the style.
+
+        OUTPUT: a copy of the current style, a dictionary with one entry per
+        style key
+
+        EXAMPLES::
+
+            sage: import numpy as np
+            sage: from combisurf import OrientedMap
+            sage: from combisurf.surface_mesh import SurfaceMesh
+            sage: from combisurf.spatial_plot import SpatialPlot
+            sage: mesh = SurfaceMesh(OrientedMap(vp="(0,1,2)(~0,~2,~1)"))
+            sage: P = SpatialPlot(mesh, np.arange(24).reshape(3, 8) ** 2, edge_size=0.01)
+            sage: sorted(P.style())[:3]
+            ['edge_colors', 'edge_size', 'face_colors']
+            sage: float(P.style()['edge_size'])
+            0.01
+        """
+        return copy.deepcopy(self._style)
+
+    def _hidden_list(self, style):
+        # Resolve the ``hidden_faces`` of ``style`` into a sorted list.
+        h = style["hidden_faces"]
+        _, _, nf = mesh_cell_counts(self._mesh)
+        if h is True:
+            return list(range(nf))
+        if h is False:
+            return []
+        if h is None:
+            if self._max_face_degree is None:
+                return []
+            return [f for f, d in enumerate(self._mesh._face_degrees)
+                    if d > self._max_face_degree]
+        if not _is_cell_list(h):
+            raise ValueError("hidden_faces must be None, True, False or a list "
+                             "of face indices, got %r" % (h,))
+        out = set()
+        for f in h:
+            if not _is_index(f):
+                raise ValueError("hidden_faces: %r is not a face index" % (f,))
+            f = operator.index(f)
+            if not 0 <= f < nf:
+                raise ValueError("hidden_faces: the face %d is not between 0 and %d"
+                                 % (f, nf - 1))
+            out.add(f)
+        return sorted(out)
+
+    def hidden_faces(self):
+        r"""
+        Return the faces that are not drawn.
+
+        OUTPUT: the sorted list of the indices of the hidden faces, as
+        resolved from the style ``hidden_faces`` and ``max_face_degree``
+
+        EXAMPLES::
+
+            sage: import numpy as np
+            sage: from combisurf import OrientedMap
+            sage: from combisurf.surface_mesh import SurfaceMesh
+            sage: from combisurf.spatial_plot import SpatialPlot
+            sage: mesh = SurfaceMesh(OrientedMap(vp="(0,1,2)(~0,~2,~1)"))
+            sage: pos = np.arange(24).reshape(3, 8) ** 2
+            sage: SpatialPlot(mesh, pos).hidden_faces()
+            []
+            sage: SpatialPlot(mesh, pos, max_face_degree=2).hidden_faces()
+            []
+            sage: SpatialPlot(mesh, pos, max_face_degree=1).hidden_faces()
+            [0, 1, 2]
+            sage: SpatialPlot(mesh, pos, max_face_degree=1, hidden_faces=[2, 0]).hidden_faces()
+            [0, 2]
+        """
+        return self._hidden_list(self._style)
+
+    def svg(self):
+        r"""
+        Return the picture as SVG text.
+
+        The elements are in depth order, from the back to the front: a
+        ``path`` for each triangle (with the attribute ``data-face``) and for
+        each segment (``data-edge``), a ``circle`` for each dot
+        (``data-vertex``), the value being the index of the cell in the map.
+        The viewBox is 600 x 600 and the unit ball of the normalised picture
+        is the disc of radius 300.
+
+        EXAMPLES::
+
+            sage: import numpy as np
+            sage: from combisurf import OrientedMap
+            sage: from combisurf.surface_mesh import SurfaceMesh
+            sage: from combisurf.spatial_plot import SpatialPlot
+            sage: mesh = SurfaceMesh(OrientedMap(vp="(0,1,2)(~0,~2,~1)"))
+            sage: P = SpatialPlot(mesh, np.arange(24).reshape(3, 8) ** 2)
+            sage: s = P.svg()
+            sage: s.startswith('<svg') and s.endswith('</svg>')
+            True
+            sage: s.count('<path'), s.count('<circle')
+            (18, 2)
+        """
+        mesh = self._mesh
+        style = self._style
+        res = resolve_style(mesh, style)
+        hidden = np.zeros(mesh_cell_counts(mesh)[2], dtype=bool)
+        hidden[self.hidden_faces()] = True
+        tri_ids = np.flatnonzero(~hidden[mesh.triangle_faces()])
+        triangles = mesh.triangles()[tri_ids]
+        segments = mesh.segments()
+        vertex_points = np.flatnonzero(mesh.point_dimensions() == 0)
+        vertex_cells = mesh.point_cells()[vertex_points]
+        dot_points = vertex_points[res["vertex_size"][vertex_cells] > 0]
+        order, p = project_and_sort(self._pos, triangles, segments,
+                                    dot_points, self._rotation)
+
+        nt, ns = len(triangles), len(segments)
+        faces = mesh.triangle_faces()[tri_ids]
+        if style["shading"]:
+            a, b, c = (p[:, triangles[:, i]] for i in range(3))
+            # the normal of [centre, start, end] is (start - centre) x
+            # (end - centre)
+            normal = np.cross((b - a).T, (c - a).T)
+            norm = np.linalg.norm(normal, axis=1)
+            norm[norm == 0] = 1
+            normal = normal / norm[:, None]
+            shade = 0.45 + 0.55 * np.abs(normal @ _LIGHT)
+            front = normal[:, 2] > 0
+        else:
+            shade = np.ones(nt)
+            if nt:
+                a, b, c = (p[:, triangles[:, i]] for i in range(3))
+                normal = np.cross((b - a).T, (c - a).T)
+                front = normal[:, 2] > 0
+            else:
+                front = np.zeros(0, dtype=bool)
+        tri_rgb = np.where(front[:, None], res["face_rgb"][faces],
+                           res["back_rgb"][faces]) * shade[:, None]
+
+        s = SIZE / 2
+        x = s + s * p[0]
+        y = s - s * p[1]
+        out = ['<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 %d %d">'
+               % (SIZE, SIZE),
+               '<g stroke-linejoin="round" stroke-linecap="round">']
+        for k in order.tolist():
+            if k < nt:
+                t = triangles[k].tolist()
+                f = int(faces[k])
+                d = "L".join("%.1f %.1f" % (x[i], y[i]) for i in t)
+                col = _hex(tri_rgb[k])
+                op = res["face_opacity"][f]
+                if op < 1:
+                    out.append('<path d="M%sz" fill="%s" fill-opacity="%g" '
+                               'data-face="%d"/>' % (d, col, op, f))
+                else:
+                    out.append('<path d="M%sz" fill="%s" stroke="%s" '
+                               'stroke-width="%g" data-face="%d"/>'
+                               % (d, col, col, SEAM_WIDTH, f))
+            elif k < nt + ns:
+                i, j = segments[k - nt].tolist()
+                e = int(mesh.segment_edges()[k - nt])
+                out.append('<path d="M%.1f %.1fL%.1f %.1f" fill="none" '
+                           'stroke="%s" stroke-width="%.2f" data-edge="%d"/>'
+                           % (x[i], y[i], x[j], y[j], _hex(res["edge_rgb"][e]),
+                              res["edge_size"][e] * s, e))
+            else:
+                i = int(dot_points[k - nt - ns])
+                v = int(mesh.point_cells()[i])
+                out.append('<circle cx="%.1f" cy="%.1f" r="%.2f" fill="%s" '
+                           'data-vertex="%d"/>'
+                           % (x[i], y[i], res["vertex_size"][v] * s,
+                              _hex(res["vertex_rgb"][v]), v))
+        out.append("</g></svg>")
+        return "\n".join(out)
+
+    def _repr_svg_(self):
+        r"""
+        Return the SVG text, for Jupyter.
+
+        EXAMPLES::
+
+            sage: import numpy as np
+            sage: from combisurf import OrientedMap
+            sage: from combisurf.surface_mesh import SurfaceMesh
+            sage: from combisurf.spatial_plot import SpatialPlot
+            sage: mesh = SurfaceMesh(OrientedMap(vp="(0,1,2)(~0,~2,~1)"))
+            sage: P = SpatialPlot(mesh, np.arange(24).reshape(3, 8) ** 2)
+            sage: P._repr_svg_() == P.svg()
+            True
+        """
+        return self.svg()
+
+    def save(self, filename):
+        r"""
+        Write the picture in a file, in the format of its extension.
+
+        INPUT:
+
+        - ``filename`` -- a path ending with ``.svg``; no other format is
+          supported
+
+        EXAMPLES::
+
+            sage: import numpy as np
+            sage: import os, tempfile
+            sage: from combisurf import OrientedMap
+            sage: from combisurf.surface_mesh import SurfaceMesh
+            sage: from combisurf.spatial_plot import SpatialPlot
+            sage: mesh = SurfaceMesh(OrientedMap(vp="(0,1,2)(~0,~2,~1)"))
+            sage: P = SpatialPlot(mesh, np.arange(24).reshape(3, 8) ** 2)
+            sage: with tempfile.TemporaryDirectory() as d:
+            ....:     name = os.path.join(d, 'a.svg')
+            ....:     P.save(name)
+            ....:     print(open(name).read() == P.svg())
+            True
+        """
+        filename = str(filename)
+        if not filename.lower().endswith(".svg"):
+            raise ValueError("only the extension .svg is supported, got %r"
+                             % filename)
+        with open(filename, "w") as out:
+            out.write(self.svg())

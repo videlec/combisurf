@@ -25,6 +25,7 @@ Module Reference
    colored_map_builder
    geometric_intersection
    surface_mesh
+   spatial_plot
    crossing_arcs
    conjugate_tree
    conjugate_tree_naive
