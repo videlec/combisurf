@@ -737,8 +737,9 @@ class OrientedMap:
           the integer ``0``) then never subdivide, so ``G`` is returned as a
           multigraph with loops, exactly mirroring this map's own
           combinatorics; a positive integer ``k`` inserts exactly ``k``
-          vertices on every edge (always simple, like ``True``); a callable
-          chooses the subdivision count per edge.
+          vertices on every edge (``G`` is simple, except for ``k = 1`` on a
+          map with a loop, where the loop becomes a double edge and ``G`` a
+          multigraph); a callable chooses the subdivision count per edge.
 
         - ``root`` (``None`` or a valid half-edge) -- if specified, it should be
           a half-edge that is used to identify the external face in planar drawings
@@ -774,6 +775,31 @@ class OrientedMap:
             Looped multi-graph on 1 vertex
             sage: list(G.edges(labels=False))
             [(0, 0)]
+
+        TESTS:
+
+        The inserted points are numbered in the order of insertion::
+
+            sage: m = OrientedMap(fp="(0,1,~0,~1,2,3,~2,~3)")
+            sage: G, em, root, edge_vertices = m.graph(subdivide=2)
+            sage: G.vertices(sort=True) == list(range(G.num_verts()))
+            True
+            sage: edge_vertices
+            [[0, 1, 2, 0], [0, 3, 4, 0], [0, 5, 6, 0], [0, 7, 8, 0]]
+
+        With ``subdivide=1`` a loop becomes a double edge::
+
+            sage: G = m.graph(subdivide=1)[0]
+            sage: G
+            Multi-graph on 5 vertices
+            sage: G.num_edges()
+            8
+            sage: G.has_multiple_edges()
+            True
+            sage: OrientedMap(vp="(0,~0)").graph(subdivide=1)[0].num_edges()
+            2
+            sage: OrientedMap(vp="(0,1,2)(~0,~2,~1)").graph(subdivide=1)[0]
+            Graph on 5 vertices
         """
         # NOTE: sage graphs use *clockwise* order for the neighbors
         if self.has_folded_edge():
@@ -781,6 +807,12 @@ class OrientedMap:
 
         if root is None:
             root = len(self._vp) - 2
+
+        vertices = self.vertices()
+        half_edge_to_vertex = [-1] * (2 * len(self._vp))
+        for i, v in enumerate(vertices):
+            for h in v:
+                half_edge_to_vertex[h] = i
 
         if subdivide is True:
             # every loop/multi-edge always gets subdivided away, so G is
@@ -796,8 +828,13 @@ class OrientedMap:
             if k < 0:
                 raise ValueError("subdivide can not be a negative integer")
             # a constant k>=1 subdivides every edge into a simple path;
-            # k=0 never subdivides, same as subdivide=False above
-            allow_loops = allow_multiedges = (k == 0)
+            # k=0 never subdivides, same as subdivide=False above; with
+            # k=1 a loop u-u becomes the double edge u-w-u, which needs
+            # multiple edges
+            allow_loops = (k == 0)
+            has_loop = any(half_edge_to_vertex[2 * e] == half_edge_to_vertex[2 * e + 1]
+                           for e in range(len(self._vp) // 2))
+            allow_multiedges = (k == 0) or (k == 1 and has_loop)
             subdivide = lambda u, v, half_edge_list, h: k
         elif callable(subdivide):
             # a custom callable's per-edge behavior isn't known statically
@@ -806,12 +843,6 @@ class OrientedMap:
             allow_loops = allow_multiedges = True
         else:
             raise TypeError("subdivide must be a boolean or a callable")
-
-        vertices = self.vertices()
-        half_edge_to_vertex = [-1] * (2 * len(self._vp))
-        for i, v in enumerate(vertices):
-            for h in v:
-                half_edge_to_vertex[h] = i
 
         # cyclic ordering of neighbors (to specify embedding for SageMath graphs)
         embedding = {}
@@ -834,11 +865,19 @@ class OrientedMap:
                 half_edges[(v, u)].append(2 * e + 1)
 
         edge_vertices = [None] * (len(self._vp) // 2)
+        # the bare add_vertex() of SageMath may not return the next integer,
+        # so the inserted points are named explicitly to make the numbering
+        # deterministic
+        n = len(vertices)
         for (u, v), half_edge_list in half_edges.items():
             for h in half_edge_list:
                 k = subdivide(u, v, half_edge_list, h)
                 e = h // 2
-                edge_vertices[e] = [u] + [G.add_vertex() for _ in range(k)] + [v]
+                inner = list(range(n, n + k))
+                for w in inner:
+                    G.add_vertex(w)
+                n += k
+                edge_vertices[e] = [u] + inner + [v]
                 if h % 2:
                     edge_vertices[e].reverse()
 

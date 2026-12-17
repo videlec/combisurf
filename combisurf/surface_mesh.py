@@ -88,15 +88,13 @@ class SurfaceMesh:
     TESTS:
 
     The paths are those of ``OrientedMap.graph``, also where a loop is
-    subdivided. The numbering of the inserted points may differ from one
-    call of ``graph`` to the next, so the paths are compared up to it::
+    subdivided::
 
         sage: m2 = OrientedMap(fp="(0,1,~0,~1,2,3,~2,~3)")
         sage: for mm, s in [(m, True), (m2, 1)]:
         ....:     mesh = SurfaceMesh(mm, subdivide=s)
         ....:     paths = mm.graph(subdivide=s)[3]
-        ....:     print(all(len(mesh.edge_path(e)) == len(paths[e])
-        ....:               and mesh.edge_path(e)[::len(paths[e]) - 1] == paths[e][::len(paths[e]) - 1]
+        ....:     print(all(mesh.edge_path(e) == paths[e]
         ....:               for e in mm.edge_indices()))
         True
         True
