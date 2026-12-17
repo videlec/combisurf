@@ -26,6 +26,7 @@ Module Reference
    geometric_intersection
    surface_mesh
    spatial_plot
+   spatial_layout
    crossing_arcs
    conjugate_tree
    conjugate_tree_naive

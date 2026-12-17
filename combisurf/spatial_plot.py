@@ -54,13 +54,14 @@ EXAMPLES::
 # ****************************************************************************
 
 import copy
-import numbers
 import operator
-from collections.abc import Iterable
 
 import numpy as np
 
 from sage.plot.colors import Color
+
+from combisurf.layout.spatial_layout import self_crossings
+from combisurf.surface_mesh import _is_cell_list, _is_index, resolve_hidden_faces
 
 # The two sides of a face and the edges.
 FRONT_COLOR = (0.80, 0.62, 0.90)
@@ -105,8 +106,16 @@ DEFAULT_STYLE = {
 CELL_KEYS = ("face_colors", "edge_colors", "vertex_colors", "two_sided",
              "face_opacity", "edge_size", "vertex_size")
 
-# A product of two 3 x 3 matrices of doubles has an error of a few units of
-# the last place; the margin allows a rotation composed of several others.
+# Let u = 2^-53 be the unit roundoff. In ``rotation_matrix`` the cosines and
+# sines err by at most one unit of the last place, 2 u, and each entry of the
+# rotation is one product of two of them, so it errs by at most 5 u. An entry
+# of ``r @ r.T`` is a sum of three products of entries of modulus at most 1,
+# rows of norm 1: it errs by at most 2 sqrt(3) 5 u + 3 u < 21 u. The
+# determinant, whose derivative in an entry is its cofactor, of modulus at
+# most 1, errs by at most 9 * 5 u plus the rounding of its own evaluation, a
+# few u. The tolerance 64 * 2^-52 = 128 u leaves above these bounds a margin
+# for a rotation given by the user as a product of several rotations, whose
+# errors add up.
 ROTATION_TOLERANCE = 64 * 2.0 ** -52
 
 
@@ -245,17 +254,6 @@ def project_and_sort(points, triangles, segments, dots, rotation):
                            np.full(len(dots), 2, dtype=np.int64)])
     order = np.lexsort((kind, depth))
     return order, np.ascontiguousarray(p.T)
-
-
-def _is_index(x):
-    # Python, numpy and Sage integers are registered as ``numbers.Integral``;
-    # a Sage real has an ``__index__`` that raises, so the presence of that
-    # method does not tell an integer.
-    return isinstance(x, numbers.Integral)
-
-
-def _is_cell_list(x):
-    return isinstance(x, Iterable) and not isinstance(x, (str, bytes, dict))
 
 
 def _cell_values(key, value, n, parse, default):
@@ -878,30 +876,8 @@ class SpatialPlot:
 
     def _hidden_list(self, style):
         # Resolve the ``hidden_faces`` of ``style`` into a sorted list.
-        h = style["hidden_faces"]
-        _, _, nf = mesh_cell_counts(self._mesh)
-        if h is True:
-            return list(range(nf))
-        if h is False:
-            return []
-        if h is None:
-            if self._max_face_degree is None:
-                return []
-            return [f for f, d in enumerate(self._mesh._face_degrees)
-                    if d > self._max_face_degree]
-        if not _is_cell_list(h):
-            raise ValueError("hidden_faces must be None, True, False or a list "
-                             "of face indices, got %r" % (h,))
-        out = set()
-        for f in h:
-            if not _is_index(f):
-                raise ValueError("hidden_faces: %r is not a face index" % (f,))
-            f = operator.index(f)
-            if not 0 <= f < nf:
-                raise ValueError("hidden_faces: the face %d is not between 0 and %d"
-                                 % (f, nf - 1))
-            out.add(f)
-        return sorted(out)
+        return resolve_hidden_faces(self._mesh, style["hidden_faces"],
+                                    self._max_face_degree)
 
     def hidden_faces(self):
         r"""
@@ -928,6 +904,37 @@ class SpatialPlot:
             [0, 2]
         """
         return self._hidden_list(self._style)
+
+    def self_crossings(self):
+        r"""
+        Return the pairs of triangles that cross, among those that are drawn.
+
+        OUTPUT: the array of
+        :func:`~combisurf.layout.spatial_layout.self_crossings` on the mesh,
+        the coordinates and the hidden faces of the picture
+
+        EXAMPLES::
+
+            sage: import numpy as np
+            sage: from combisurf import OrientedMap
+            sage: from combisurf.surface_mesh import SurfaceMesh
+            sage: from combisurf.spatial_plot import SpatialPlot
+            sage: m = OrientedMap(fp="(0,1,2)(~0,3,4)(~1,~4,5)(~2,~5,~3)")
+            sage: mesh = SurfaceMesh(m)
+            sage: pos = np.zeros((3, 8))
+            sage: pos[:, :4] = np.array([(1, 1, 1), (1, -1, -1), (-1, 1, -1), (-1, -1, 1)]).T
+            sage: pos[:, 4:] = 0.4 * np.array([(1, 1, -1), (1, -1, 1), (-1, -1, -1), (-1, 1, 1)]).T
+            sage: SpatialPlot(mesh, pos).self_crossings()
+            array([], shape=(0, 2), dtype=int64)
+            sage: pos[:, mesh.face_centre(0)] = (-2, -1, 0)
+            sage: P = SpatialPlot(mesh, pos)
+            sage: P.self_crossings().tolist()
+            [[0, 7], [0, 8]]
+            sage: P.set_style(hidden_faces=[0])
+            sage: P.self_crossings().tolist()
+            []
+        """
+        return self_crossings(self._mesh, self._pos, self.hidden_faces())
 
     def svg(self):
         r"""

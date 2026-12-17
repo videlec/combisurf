@@ -42,6 +42,10 @@ EXAMPLES::
 #  Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 # ****************************************************************************
 
+import numbers
+import operator
+from collections.abc import Iterable
+
 import numpy as np
 
 
@@ -52,6 +56,93 @@ def _frozen(a):
     a = np.asarray(a, dtype=np.int64)
     a.setflags(write=False)
     return a
+
+
+def _is_index(x):
+    # Python, numpy and Sage integers are registered as ``numbers.Integral``;
+    # a Sage real has an ``__index__`` that raises, so the presence of that
+    # method does not tell an integer.
+    return isinstance(x, numbers.Integral)
+
+
+def _is_cell_list(x):
+    return isinstance(x, Iterable) and not isinstance(x, (str, bytes, dict))
+
+
+def resolve_hidden_faces(mesh, hidden_faces, max_face_degree=None):
+    r"""
+    Return the faces of ``mesh`` designated by ``hidden_faces``.
+
+    INPUT:
+
+    - ``mesh`` -- a :class:`SurfaceMesh`
+
+    - ``hidden_faces`` -- ``False`` (no face), ``True`` (every face),
+      ``None`` (the faces of degree above ``max_face_degree``, none if it is
+      ``None``) or a list of indices of faces (in ``m.faces()``)
+
+    - ``max_face_degree`` -- ``None`` (default) or an integer
+
+    OUTPUT: the sorted list of the indices of the faces, each once
+
+    EXAMPLES::
+
+        sage: from combisurf import OrientedMap
+        sage: from combisurf.surface_mesh import SurfaceMesh, resolve_hidden_faces
+        sage: m = OrientedMap(fp="(0,1,2)(~0,3,4,5)(~1,~4)(~2,~5,~3)")
+        sage: mesh = SurfaceMesh(m)
+        sage: mesh.face_degrees()
+        [3, 4, 2, 3]
+        sage: resolve_hidden_faces(mesh, False)
+        []
+        sage: resolve_hidden_faces(mesh, True)
+        [0, 1, 2, 3]
+        sage: resolve_hidden_faces(mesh, [3, 1, 3])
+        [1, 3]
+        sage: resolve_hidden_faces(mesh, None)
+        []
+        sage: resolve_hidden_faces(mesh, None, max_face_degree=2)
+        [0, 1, 3]
+
+    TESTS::
+
+        sage: resolve_hidden_faces(mesh, [4])
+        Traceback (most recent call last):
+        ...
+        ValueError: hidden_faces: the face 4 is not between 0 and 3
+        sage: resolve_hidden_faces(mesh, 2)
+        Traceback (most recent call last):
+        ...
+        ValueError: hidden_faces must be None, True, False or a list of face indices, got 2
+        sage: resolve_hidden_faces(mesh, ['a'])
+        Traceback (most recent call last):
+        ...
+        ValueError: hidden_faces: 'a' is not a face index
+    """
+    h = hidden_faces
+    degrees = mesh.face_degrees()
+    nf = len(degrees)
+    if h is True:
+        return list(range(nf))
+    if h is False:
+        return []
+    if h is None:
+        if max_face_degree is None:
+            return []
+        return [f for f, d in enumerate(degrees) if d > max_face_degree]
+    if not _is_cell_list(h):
+        raise ValueError("hidden_faces must be None, True, False or a list "
+                         "of face indices, got %r" % (h,))
+    out = set()
+    for f in h:
+        if not _is_index(f):
+            raise ValueError("hidden_faces: %r is not a face index" % (f,))
+        f = operator.index(f)
+        if not 0 <= f < nf:
+            raise ValueError("hidden_faces: the face %d is not between 0 and %d"
+                             % (f, nf - 1))
+        out.add(f)
+    return sorted(out)
 
 
 class SurfaceMesh:
@@ -341,6 +432,26 @@ class SurfaceMesh:
             [0, 0, 1, 1, 2, 2]
         """
         return self._triangle_faces
+
+    def face_degrees(self):
+        r"""
+        Return the degrees of the faces in the map.
+
+        OUTPUT: a new list of integers, the number of half-edges of each face,
+        in the order of ``m.faces()``
+
+        EXAMPLES::
+
+            sage: from combisurf import OrientedMap
+            sage: from combisurf.surface_mesh import SurfaceMesh
+            sage: m = OrientedMap(fp="(0,1,~0,~1,2,3,~2,~3)")
+            sage: SurfaceMesh(m).face_degrees()
+            [8]
+            sage: m = OrientedMap(vp="(0,1,2)(~0,~2,~1)")
+            sage: SurfaceMesh(m, subdivide=False).face_degrees()
+            [2, 2, 2]
+        """
+        return list(self._face_degrees)
 
     def edge_path(self, e):
         r"""
