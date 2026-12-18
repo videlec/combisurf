@@ -9,6 +9,12 @@ the front (the painter's algorithm) and projected orthogonally. The SVG text
 needs no dependency; the same sorted primitives give a matplotlib figure,
 through which the picture is also written as PDF or PNG.
 
+The picture in space, rather than its projection, is given as a
+``Graphics3d`` object of SageMath, to add to other 3D objects and to show in
+the viewers of SageMath, and as the text of a VRML 2.0 or a Wavefront OBJ
+file, for the viewers of meshes. These conversions write the coordinates as
+they are given, with the colours of the style.
+
 The coordinates are not computed here. A face is seen from its front side
 where its boundary is read counterclockwise, and from its back side
 otherwise; the two sides have their own colours.
@@ -101,7 +107,7 @@ FIGURE_SIZE = 6
 # show.
 DOT_SIDES = 16
 
-SAVE_FORMATS = (".svg", ".pdf", ".png")
+SAVE_FORMATS = (".svg", ".pdf", ".png", ".wrl", ".obj")
 
 DEFAULT_STYLE = {
     "face_colors": FRONT_COLOR,
@@ -442,11 +448,13 @@ class SpatialPlot:
     The picture of a surface mesh on given coordinates.
 
     The picture is a static SVG (:meth:`svg`) or a matplotlib figure
-    (:meth:`matplotlib`), drawn from the same primitives. The front side of a face is the one from
-    which its boundary is seen counterclockwise (the triangle ``[centre,
-    start, end]`` of the mesh has its normal ``(start - centre) x (end -
-    centre)`` towards the eye). A fixed light gives a flat shading to the
-    faces.
+    (:meth:`matplotlib`), drawn from the same primitives. The front side of
+    a face is the one from which its boundary is seen counterclockwise (the
+    triangle ``[centre, start, end]`` of the mesh has its normal ``(start -
+    centre) x (end - centre)`` towards the eye). A fixed light gives a flat
+    shading to the faces. The picture in space is a ``Graphics3d`` object of
+    SageMath (:meth:`graphics3d`), or the text of a VRML 2.0 file
+    (:meth:`vrml`) or of a Wavefront OBJ file (:meth:`obj`).
 
     INPUT:
 
@@ -698,7 +706,7 @@ class SpatialPlot:
         sage: P.save("x.jpg")
         Traceback (most recent call last):
         ...
-        ValueError: the extension must be .svg, .pdf or .png, got 'x.jpg'
+        ValueError: the extension must be .svg, .pdf, .png, .wrl or .obj, got 'x.jpg'
         sage: SpatialPlot(mesh, pos, seed=-1)
         Traceback (most recent call last):
         ...
@@ -789,12 +797,11 @@ class SpatialPlot:
 
     def seed(self):
         r"""
-        Return the seed of the layout that gave the coordinates.
+        Return the seed of the layout the picture started from.
 
-        OUTPUT: ``None`` if no seed was given, a non-negative integer
-        otherwise; the layout of
-        :func:`~combisurf.layout.spatial_layout.spatial_layout` from that
-        seed gives the coordinates again
+        OUTPUT: the seed recorded at construction, a non-negative integer,
+        or ``None`` if none was given; :meth:`refine_layout` keeps it while
+        it moves the coordinates
 
         EXAMPLES::
 
@@ -1086,6 +1093,8 @@ class SpatialPlot:
           radius of its dot; ``"dot_rgb"`` -- shape ``(d, 3)``
 
         The widths and the radii are in units of the normalised picture.
+        ``"segments"`` and ``"segment_edges"`` are the read-only arrays of
+        the mesh itself; the other entries are new arrays.
 
         EXAMPLES::
 
@@ -1316,6 +1325,356 @@ class SpatialPlot:
             linewidths=widths, joinstyle="round", capstyle="round"))
         return fig
 
+    def _face_groups(self, opacity):
+        r"""
+        Return the triangles of the faces that are not hidden, grouped by the
+        opacity of their face.
+
+        INPUT:
+
+        - ``opacity`` -- an array of one opacity per face of the map
+
+        OUTPUT: a list of pairs ``(value, ids)``, in increasing order of the
+        values, ``ids`` the array of the indices in the mesh of the triangles
+        whose face has that opacity; a value no face that is drawn has is
+        absent
+
+        EXAMPLES::
+
+            sage: import numpy as np
+            sage: from combisurf import OrientedMap
+            sage: from combisurf.surface_mesh import SurfaceMesh
+            sage: from combisurf.spatial_plot import SpatialPlot
+            sage: mesh = SurfaceMesh(OrientedMap(vp="(0,1,2)(~0,~2,~1)"))
+            sage: P = SpatialPlot(mesh, np.arange(24).reshape(3, 8) ** 2,
+            ....:                 hidden_faces=[2])
+            sage: [(v, ids.tolist()) for v, ids in P._face_groups(np.array([1, 0.5, 0.2]))]
+            [(0.5, [4, 5, 6, 7]), (1.0, [0, 1, 2, 3])]
+        """
+        faces = self._mesh.triangle_faces()
+        hidden = np.zeros(len(opacity), dtype=bool)
+        hidden[self.hidden_faces()] = True
+        visible = ~hidden[faces]
+        tri_opacity = opacity[faces]
+        return [(v, np.flatnonzero(visible & (tri_opacity == v)))
+                for v in np.unique(tri_opacity[visible]).tolist()]
+
+    def graphics3d(self):
+        r"""
+        Return the picture as a ``Graphics3d`` object of SageMath.
+
+        The coordinates are those of :meth:`positions`, neither rotated nor
+        normalised: the object is added with ``+`` to other 3D objects of
+        SageMath and shown in its viewers. It is the sum of
+
+        - one ``IndexFaceSet`` per opacity of the faces that are not hidden,
+          in increasing order of the opacities, each triangle with the front
+          colour of its face;
+        - one line along each edge of the map, with the colour of the edge
+          and a thickness in pixels of its size times ``SIZE / 2``, the scale
+          of the SVG;
+        - one point per vertex of positive size, of diameter twice its size
+          on the same scale.
+
+        The viewer lights the faces itself: ``shading`` and ``two_sided``
+        are not carried.
+
+        OUTPUT: a ``sage.plot.plot3d.base.Graphics3d``
+
+        EXAMPLES::
+
+            sage: import numpy as np
+            sage: from collections import Counter
+            sage: from combisurf import OrientedMap
+            sage: from combisurf.surface_mesh import SurfaceMesh
+            sage: from combisurf.spatial_plot import SpatialPlot
+            sage: from sage.plot.plot3d.base import Graphics3d
+            sage: mesh = SurfaceMesh(OrientedMap(vp="(0,1,2)(~0,~2,~1)"))
+            sage: pos = np.arange(24).reshape(3, 8) ** 2
+            sage: P = SpatialPlot(mesh, pos)
+            sage: G = P.graphics3d()
+            sage: isinstance(G, Graphics3d)
+            True
+            sage: def kinds(P):
+            ....:     return Counter(type(g).__name__ for g in P.graphics3d().flatten().all)
+            sage: sorted(kinds(P).items())
+            [('IndexFaceSet', 1), ('Line', 3), ('Point', 2)]
+            sage: def face_sets(P):
+            ....:     return [g for g in P.graphics3d().flatten().all
+            ....:             if type(g).__name__ == 'IndexFaceSet']
+            sage: [len(S.face_list()) for S in face_sets(P)]
+            [12]
+            sage: G + sphere((0, 0, 2))
+            Graphics3d Object
+
+        The faces of one opacity make one set, the sets in increasing order of
+        the opacities::
+
+            sage: Q = SpatialPlot(mesh, pos, face_opacity={0.5: [1]})
+            sage: [(len(S.face_list()), S.texture.opacity) for S in face_sets(Q)]
+            [(4, 0.5), (8, 1.0)]
+
+        Hidden faces leave their triangles out, not their edges and vertices::
+
+            sage: [len(S.face_list()) for S in face_sets(SpatialPlot(mesh, pos, hidden_faces=[0]))]
+            [8]
+            sage: sorted(kinds(SpatialPlot(mesh, pos, hidden_faces=True)).items())
+            [('Line', 3), ('Point', 2)]
+            sage: sorted(kinds(SpatialPlot(mesh, pos, vertex_size=0)).items())
+            [('IndexFaceSet', 1), ('Line', 3)]
+
+        The colour of a face is that of its triangles and of no other, as the
+        three.js viewer reads it::
+
+            sage: [S] = face_sets(SpatialPlot(mesh, pos, face_colors={'red': [1]}))
+            sage: colors = S.threejs_repr(S.default_render_params())[0][1]['faceColors']
+            sage: [i for i, c in enumerate(colors) if c == '#ff0000']
+            [4, 5, 6, 7]
+            sage: mesh.triangle_faces().tolist()
+            [0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2]
+
+        The coordinates are those of the picture::
+
+            sage: S.vertex_list()[1]
+            (1.0, 81.0, 289.0)
+        """
+        from sage.plot.plot3d.base import Graphics3dGroup
+        from sage.plot.plot3d.index_face_set import IndexFaceSet
+        from sage.plot.plot3d.shapes2 import line3d, point3d
+        from sage.plot.plot3d.texture import Texture
+
+        mesh = self._mesh
+        res = resolve_style(mesh, self._style)
+        ne = mesh_cell_counts(mesh)[1]
+        points = [tuple(p) for p in self._pos.T.tolist()]
+        half = SIZE / 2
+
+        objects = []
+        textures = [Texture(color=tuple(rgb), opacity=op) for rgb, op in
+                    zip(res["face_rgb"].tolist(), res["face_opacity"].tolist())]
+        triangles = mesh.triangles()
+        faces = mesh.triangle_faces()
+        for op, ids in self._face_groups(res["face_opacity"]):
+            objects.append(IndexFaceSet(
+                [tuple(t) for t in triangles[ids].tolist()], points,
+                texture_list=[textures[f] for f in faces[ids].tolist()],
+                opacity=op))
+        # One line per edge of the map rather than one per segment: a sum of
+        # many small objects is slow to build and to render.
+        for e in range(ne):
+            objects.append(line3d(
+                [points[i] for i in mesh.edge_path(e)],
+                color=tuple(res["edge_rgb"][e].tolist()),
+                thickness=float(res["edge_size"][e]) * half))
+        vertex_points = np.flatnonzero(mesh.point_dimensions() == 0).tolist()
+        vertex_cells = mesh.point_cells()[vertex_points].tolist()
+        for i, v in zip(vertex_points, vertex_cells):
+            size = float(res["vertex_size"][v])
+            if size > 0:
+                objects.append(point3d(
+                    points[i], color=tuple(res["vertex_rgb"][v].tolist()),
+                    size=2 * size * half))
+        return Graphics3dGroup(objects)
+
+    def vrml(self):
+        r"""
+        Return the mesh as the text of a VRML 2.0 file.
+
+        The coordinates are those of :meth:`positions`, written once in a
+        ``Coordinate`` node that the first shape defines (``DEF``) and the
+        others use (``USE``), all the points of the mesh in their order. The
+        faces that are not hidden are one ``IndexedFaceSet`` per opacity, in
+        increasing order of the opacities, seen from both sides, with one
+        colour per triangle, the front colour of its face; the edges are one
+        ``IndexedLineSet`` with one polyline and one colour per edge of the
+        map. The viewer lights the faces itself: ``shading`` and
+        ``two_sided`` are not carried, and neither are ``edge_size`` nor
+        ``vertex_size``, which the format has no means to give; the vertices
+        are not written as objects.
+
+        OUTPUT: a string ending with a newline
+
+        EXAMPLES::
+
+            sage: import numpy as np
+            sage: from combisurf import OrientedMap
+            sage: from combisurf.surface_mesh import SurfaceMesh
+            sage: from combisurf.spatial_plot import SpatialPlot
+            sage: mesh = SurfaceMesh(OrientedMap(vp="(0,1,2)(~0,~2,~1)"))
+            sage: pos = np.arange(24).reshape(3, 8) ** 2
+            sage: P = SpatialPlot(mesh, pos)
+            sage: s = P.vrml()
+            sage: print('\n'.join(s.splitlines()[:13]))
+            #VRML V2.0 utf8
+            Shape {
+              appearance Appearance {
+                material Material {
+                  transparency 0
+                }
+              }
+              geometry IndexedFaceSet {
+                solid FALSE
+                coord DEF mesh_points Coordinate {
+                  point [
+                    0.000000 64.000000 256.000000,
+                    1.000000 81.000000 289.000000,
+            sage: s.count('DEF '), s.count('USE '), s.count('IndexedFaceSet')
+            (1, 1, 1)
+            sage: s.endswith('\n')
+            True
+
+        TESTS:
+
+        One face set per opacity::
+
+            sage: s = SpatialPlot(mesh, pos, face_opacity={0.5: [1]}).vrml()
+            sage: s.count('DEF '), s.count('USE '), s.count('IndexedFaceSet')
+            (1, 2, 2)
+            sage: 'transparency 0.5\n' in s
+            True
+
+        Without faces, the line set holds the coordinates::
+
+            sage: s = SpatialPlot(mesh, pos, hidden_faces=True).vrml()
+            sage: s.count('DEF '), s.count('USE '), s.count('IndexedFaceSet')
+            (1, 0, 0)
+
+        The text is the same at every call::
+
+            sage: P.vrml() == P.vrml()
+            True
+        """
+        mesh = self._mesh
+        res = resolve_style(mesh, self._style)
+        ne = mesh_cell_counts(mesh)[1]
+        triangles = mesh.triangles()
+        faces = mesh.triangle_faces()
+        out = ["#VRML V2.0 utf8"]
+        coord = ["    coord DEF mesh_points Coordinate {", "      point ["]
+        coord.extend("        %.6f %.6f %.6f," % tuple(p)
+                     for p in self._pos.T.tolist())
+        coord.extend(["      ]", "    }"])
+
+        def color_node(rgbs):
+            return (["    color Color {", "      color ["]
+                    + ["        %.6f %.6f %.6f," % tuple(c) for c in rgbs]
+                    + ["      ]", "    }"])
+
+        for op, ids in self._face_groups(res["face_opacity"]):
+            out.extend(["Shape {",
+                        "  appearance Appearance {",
+                        "    material Material {",
+                        "      transparency %g" % (1 - op),
+                        "    }",
+                        "  }",
+                        "  geometry IndexedFaceSet {",
+                        "    solid FALSE"])
+            out.extend(coord)
+            coord = ["    coord USE mesh_points"]
+            out.append("    colorPerVertex FALSE")
+            out.extend(color_node(res["face_rgb"][faces[ids]].tolist()))
+            out.append("    coordIndex [")
+            out.extend("      %d %d %d -1," % tuple(t)
+                       for t in triangles[ids].tolist())
+            out.extend(["    ]", "  }", "}"])
+
+        out.extend(["Shape {",
+                    "  appearance Appearance {",
+                    "    material Material { }",
+                    "  }",
+                    "  geometry IndexedLineSet {"])
+        out.extend(coord)
+        out.append("    colorPerVertex FALSE")
+        out.extend(color_node(res["edge_rgb"].tolist()))
+        out.append("    coordIndex [")
+        out.extend("      %s -1," % " ".join(str(i) for i in mesh.edge_path(e))
+                   for e in range(ne))
+        out.extend(["    ]", "  }", "}"])
+        return "\n".join(out) + "\n"
+
+    def obj(self):
+        r"""
+        Return the mesh as the text of a Wavefront OBJ file.
+
+        The text holds one line ``v x y z`` per point of the mesh, in their
+        order, with the coordinates of :meth:`positions`; then, for each face
+        of the map that is not hidden, a group ``g face_F`` of one line ``f i
+        j k`` per triangle; then, for each edge of the map, a group ``g
+        edge_E`` of one line ``l i j ...`` along its path. The indices of the
+        points start from 1, as the format requires. The style is not
+        carried: the colours and the opacities need a second file (a
+        material library), and the format has no width of line nor size of
+        point; the vertices are not written as objects.
+
+        OUTPUT: a string ending with a newline
+
+        EXAMPLES::
+
+            sage: import numpy as np
+            sage: from collections import Counter
+            sage: from combisurf import OrientedMap
+            sage: from combisurf.surface_mesh import SurfaceMesh
+            sage: from combisurf.spatial_plot import SpatialPlot
+            sage: mesh = SurfaceMesh(OrientedMap(vp="(0,1,2)(~0,~2,~1)"))
+            sage: pos = np.arange(24).reshape(3, 8) ** 2
+            sage: P = SpatialPlot(mesh, pos)
+            sage: s = P.obj()
+            sage: print('\n'.join(s.splitlines()[:25]))
+            v 0.000000 64.000000 256.000000
+            v 1.000000 81.000000 289.000000
+            v 4.000000 100.000000 324.000000
+            v 9.000000 121.000000 361.000000
+            v 16.000000 144.000000 400.000000
+            v 25.000000 169.000000 441.000000
+            v 36.000000 196.000000 484.000000
+            v 49.000000 225.000000 529.000000
+            g face_0
+            f 6 1 3
+            f 6 3 2
+            f 6 2 4
+            f 6 4 1
+            g face_1
+            f 7 2 3
+            f 7 3 1
+            f 7 1 5
+            f 7 5 2
+            g face_2
+            f 8 1 4
+            f 8 4 2
+            f 8 2 5
+            f 8 5 1
+            g edge_0
+            l 1 3 2
+            sage: def kinds(s):
+            ....:     c = Counter(line.split()[0] for line in s.splitlines())
+            ....:     return c['v'], c['f'], c['l'], c['g']
+            sage: kinds(s)
+            (8, 12, 3, 6)
+            sage: kinds(SpatialPlot(mesh, pos, hidden_faces=[0]).obj())
+            (8, 8, 3, 5)
+            sage: s.endswith('\n'), P.obj() == s
+            (True, True)
+            sage: sorted({int(i) for line in s.splitlines() if line.startswith('f ')
+            ....:         for i in line.split()[1:]})
+            [1, 2, 3, 4, 5, 6, 7, 8]
+        """
+        mesh = self._mesh
+        ne, nf = mesh_cell_counts(mesh)[1:]
+        hidden = set(self.hidden_faces())
+        out = ["v %.6f %.6f %.6f" % tuple(p) for p in self._pos.T.tolist()]
+        triangles = mesh.triangles() + 1
+        faces = mesh.triangle_faces()
+        for f in range(nf):
+            if f in hidden:
+                continue
+            out.append("g face_%d" % f)
+            out.extend("f %d %d %d" % tuple(t)
+                       for t in triangles[faces == f].tolist())
+        for e in range(ne):
+            out.append("g edge_%d" % e)
+            out.append("l " + " ".join(str(i + 1) for i in mesh.edge_path(e)))
+        return "\n".join(out) + "\n"
+
     def _repr_svg_(self):
         r"""
         Return the SVG text, for Jupyter.
@@ -1339,9 +1698,11 @@ class SpatialPlot:
 
         INPUT:
 
-        - ``filename`` -- a path ending with ``.svg``, ``.pdf`` or ``.png``
-          (case ignored); the SVG text is :meth:`svg`, the PDF and the PNG
-          are written by matplotlib from :meth:`matplotlib`
+        - ``filename`` -- a path ending with ``.svg``, ``.pdf``, ``.png``,
+          ``.wrl`` or ``.obj`` (case ignored); the SVG text is :meth:`svg`,
+          the PDF and the PNG are written by matplotlib from
+          :meth:`matplotlib`, the VRML text is :meth:`vrml` and the OBJ text
+          is :meth:`obj`
 
         EXAMPLES::
 
@@ -1370,20 +1731,32 @@ class SpatialPlot:
             sage: png.startswith(b'\x89PNG\r\n\x1a\n')
             True
 
+        The mesh files::
+
+            sage: with tempfile.TemporaryDirectory() as d:
+            ....:     P.save(os.path.join(d, 'a.wrl'))
+            ....:     P.save(os.path.join(d, 'a.OBJ'))
+            ....:     wrl = open(os.path.join(d, 'a.wrl')).read()
+            ....:     obj = open(os.path.join(d, 'a.OBJ')).read()
+            sage: wrl == P.vrml(), obj == P.obj()
+            (True, True)
+
         TESTS::
 
             sage: P.save('a.svgz')
             Traceback (most recent call last):
             ...
-            ValueError: the extension must be .svg, .pdf or .png, got 'a.svgz'
+            ValueError: the extension must be .svg, .pdf, .png, .wrl or .obj, got 'a.svgz'
         """
         filename = str(filename)
         extension = os.path.splitext(filename)[1].lower()
         if extension not in SAVE_FORMATS:
-            raise ValueError("the extension must be .svg, .pdf or .png, got %r"
-                             % filename)
-        if extension == ".svg":
+            raise ValueError("the extension must be %s or %s, got %r"
+                             % (", ".join(SAVE_FORMATS[:-1]), SAVE_FORMATS[-1],
+                                filename))
+        texts = {".svg": self.svg, ".wrl": self.vrml, ".obj": self.obj}
+        if extension in texts:
             with open(filename, "w") as out:
-                out.write(self.svg())
+                out.write(texts[extension]())
         else:
             self.matplotlib().savefig(filename)
