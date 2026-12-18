@@ -962,9 +962,11 @@ class OrientedMap:
 
         - ``max_face_degree`` -- ``None`` or an integer (default
           :data:`~combisurf.layout.spatial_layout.MAX_FACE_DEGREE`); the
-          centres of the faces of larger degree are left out of the layout
-          and placed afterwards, and these faces are hidden when
-          ``hidden_faces`` is ``None``; with ``None``, no face is left out
+          centres of the faces of larger degree are left out of the layout,
+          and these faces are hidden when ``hidden_faces`` is ``None``; with
+          ``None``, no face is left out. Every centre is placed after the
+          layout, at the mean of its boundary (see
+          :func:`~combisurf.layout.spatial_layout.spatial_layout`)
 
         - ``iterations`` -- a non-negative integer (default ``100``), the
           iterations of the layout
@@ -1010,19 +1012,20 @@ class OrientedMap:
             sage: bool((m.plot3d(seed=3).positions() == m.plot3d(seed=3).positions()).all())
             True
 
-        The torus of 3 x 3 squares, with the best of five layouts::
+        The torus of 3 x 3 squares, with the best of three layouts, from the
+        seed 2::
 
             sage: t = OrientedMap(fp=[[0, 2, 25, 11], [1, 23, 12, 14], [3, 4, 6, 29],
             ....:                     [5, 15, 16, 18], [7, 8, 10, 33], [9, 19, 20, 22],
             ....:                     [13, 35, 24, 26], [17, 27, 28, 30], [21, 31, 32, 34]])
             sage: t.num_edges(), t.genus()
             (18, 1)
-            sage: P = t.plot3d(attempts=5)
+            sage: P = t.plot3d(seed=2, attempts=3)
             sage: P.seed()
-            2
-            sage: bool((P.positions() == t.plot3d(seed=2).positions()).all())
+            3
+            sage: bool((P.positions() == t.plot3d(seed=3).positions()).all())
             True
-            sage: len(P.self_crossings()) <= len(t.plot3d().self_crossings())
+            sage: len(P.self_crossings()) <= len(t.plot3d(seed=2).self_crossings())
             True
 
         Given coordinates are kept as they are::

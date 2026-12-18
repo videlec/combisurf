@@ -491,7 +491,8 @@ NUMPY_OPTIONS = {
 # the layout (``max_face_degree``). The centre of a face of degree d holds d
 # spokes, which pull the whole boundary of the face towards one point and
 # can fold the layout around it; left out, the boundary is held by its
-# segments only, and the centre is placed afterwards.
+# segments only. Every centre is placed afterwards, at the mean of its
+# boundary; a centre left out takes no part in the forces.
 #
 # The table below shows no degree from which leaving the centre out always
 # lowers the crossings, but for the two rows of the largest degrees: the rule
@@ -505,20 +506,20 @@ NUMPY_OPTIONS = {
 # or out of it, seeds 0, 1 and 2, subdivide=True:
 #
 #   map                   degree  next  points  in(0,1,2)       out(0,1,2)      in    out
-#   sample-M3-E4000+50    50      13    1927    611,439,593     564,477,838     1643  1879
-#   sample-M1-E4000+50    51      29    3290    2269,2177,2329  1956,2211,2499  6775  6666
-#   sample-M1-E4000+100   100     29    3283    1944,2139,1945  1934,1919,1901  6028  5754
-#   sample-M3-E4000+100   101     13    1902    496,470,288     505,636,269     1254  1410
-#   sample-M3-E4000+200   200     13    1855    466,466,372     582,560,310     1304  1452
-#   sample-M1-E4000+200   209     29    3248    1692,1938,1772  1597,1996,1809  5402  5402
-#   sample-M3-E4000+400   400     11    1760    334,472,395     358,339,452     1201  1149
-#   sample-M1-E4000+400   408     29    3149    1449,1650,1691  1657,1674,1568  4790  4899
-#   sample-M3-E4000+800   800     11    1569    163,178,192     200,206,232     533   638
-#   sample-M1-E4000+800   810     29    2766    1128,1079,1206  1129,955,1207   3413  3291
-#   sample-M1-E4000+1600  1600    29    1793    266,336,238     216,313,267     840   796
-#   sample-M3-E4000+1600  1601    8     1165    2,9,5           12,18,29        16    59
-#   map1670               1938    30    2188    244,213,266     215,254,181     723   650
-#   map2525               2625    102   3347    577,563,565     502,378,508     1705  1388
+#   sample-M3-E4000+50    50      13    1927    541,362,525     515,420,729     1428  1664
+#   sample-M1-E4000+50    51      29    3290    2121,2111,2211  1809,2047,2364  6443  6220
+#   sample-M1-E4000+100   100     29    3283    1849,1970,1781  1811,1814,1963  5600  5588
+#   sample-M3-E4000+100   101     13    1902    432,382,255     432,549,227     1069  1208
+#   sample-M3-E4000+200   200     13    1855    380,403,327     478,520,278     1110  1276
+#   sample-M1-E4000+200   209     29    3248    1605,1836,1702  1545,1782,1793  5143  5120
+#   sample-M3-E4000+400   400     11    1760    286,398,370     305,287,390     1054  982
+#   sample-M1-E4000+400   408     29    3149    1323,1528,1559  1531,1488,1492  4410  4511
+#   sample-M3-E4000+800   800     11    1569    133,163,156     166,168,189     452   523
+#   sample-M1-E4000+800   810     29    2766    1100,1005,1123  1070,913,1134   3228  3117
+#   sample-M1-E4000+1600  1600    29    1793    302,313,203     201,266,241     818   708
+#   sample-M3-E4000+1600  1601    8     1165    0,9,1           9,17,26         10    52
+#   map1670               1938    30    2188    149,159,251     158,189,137     559   484
+#   map2525               2625    102   3347    428,507,454     379,307,430     1389  1116
 #   max_face_degree: 1937
 MAX_FACE_DEGREE = 200
 
@@ -1486,8 +1487,8 @@ def spatial_layout(mesh, pos=None, iterations=100, seed=0, implementation="numpy
     The points laid out are all the points of the mesh but the centres of
     the faces of degree (in the map) above ``max_face_degree``, joined by
     the edges :meth:`~combisurf.surface_mesh.SurfaceMesh.layout_edges`.
-    Each centre left out is then placed at the mean of the other points of
-    its triangles.
+    Every centre is then placed at the mean of the other points of its
+    triangles, the centres laid out included: the fan of a face is flat.
 
     The implementations:
 
@@ -1605,6 +1606,18 @@ def spatial_layout(mesh, pos=None, iterations=100, seed=0, implementation="numpy
         sage: pos.shape, bool(np.isfinite(pos).all())  # needs networkx
         ((3, 8), True)
 
+    Every centre is at the mean of the three corners of its face, by each
+    implementation::
+
+        sage: tri = mesh.triangles()
+        sage: for impl in ["numpy", "sage"]:
+        ....:     pos = spatial_layout(mesh, implementation=impl)
+        ....:     print(impl, all(np.allclose(pos[:, mesh.face_centre(f)],
+        ....:                                 pos[:, np.unique(tri[mesh.triangle_faces() == f][:, 1:])].mean(axis=1))
+        ....:                     for f in range(4)))
+        numpy True
+        sage True
+
     The own layout without the face terms, with the truncated repulsion::
 
         sage: pos = spatial_layout(mesh, face_lengths=False, hinges=False,
@@ -1641,6 +1654,19 @@ def spatial_layout(mesh, pos=None, iterations=100, seed=0, implementation="numpy
         8 True True True False
         24 True True True False
         6 True True True False
+
+    A boundary walk that meets a point several times counts it once::
+
+        sage: for mm, s in [(genus2, False), (genus2, True), (theta, False)]:
+        ....:     mesh3 = SurfaceMesh(mm, subdivide=s)
+        ....:     a = spatial_layout(mesh3)
+        ....:     t3, f3 = mesh3.triangles(), mesh3.triangle_faces()
+        ....:     print(all(np.allclose(a[:, mesh3.face_centre(f)],
+        ....:                           a[:, np.unique(t3[f3 == f][:, 1:])].mean(axis=1))
+        ....:               for f in range(len(mesh3.face_degrees()))))
+        True
+        True
+        True
 
     The layout of the tetrahedron has no crossing pair and no degenerate
     triangle, so the scaffolding does nothing::
@@ -1689,10 +1715,17 @@ def spatial_layout(mesh, pos=None, iterations=100, seed=0, implementation="numpy
     The initial coordinates without iteration, and as a start::
 
         sage: init = np.random.default_rng(int(5)).random((3, mesh.num_points()))
-        sage: bool((spatial_layout(mesh, pos=init, iterations=0) == init).all())
+        sage: dim = mesh.point_dimensions()
+        sage: bool((spatial_layout(mesh, pos=init, iterations=0)[:, dim != 2]
+        ....:       == init[:, dim != 2]).all())
         True
-        sage: bool((spatial_layout(mesh, iterations=0) ==
-        ....:       np.random.default_rng(int(0)).random((3, mesh.num_points()))).all())
+        sage: bool((spatial_layout(mesh, iterations=0)[:, dim != 2] ==
+        ....:       np.random.default_rng(int(0)).random((3, mesh.num_points()))[:, dim != 2]).all())
+        True
+        sage: P0 = spatial_layout(mesh, pos=init, iterations=0)
+        sage: bool(all(np.allclose(P0[:, mesh.face_centre(f)],
+        ....:                      init[:, np.unique(tri[mesh.triangle_faces() == f][:, 1:])].mean(axis=1))
+        ....:           for f in range(4)))
         True
         sage: for impl in ["numpy", "sage"]:
         ....:     a = spatial_layout(mesh, pos=init, iterations=10, implementation=impl)
@@ -1710,7 +1743,8 @@ def spatial_layout(mesh, pos=None, iterations=100, seed=0, implementation="numpy
         sage: init2 = np.random.default_rng(int(5)).random((3, mesh2.num_points()))
         sage: pos = spatial_layout(mesh2, pos=init2, iterations=0, max_face_degree=3)
         sage: c = mesh2.face_centre(1)
-        sage: bool((np.delete(pos, c, axis=1) == np.delete(init2, c, axis=1)).all())
+        sage: d2 = mesh2.point_dimensions()
+        sage: bool((pos[:, d2 != 2] == init2[:, d2 != 2]).all())
         True
         sage: bool(np.allclose(pos[:, c], pos[:, others].mean(axis=1)))
         True
@@ -1849,9 +1883,19 @@ def spatial_layout(mesh, pos=None, iterations=100, seed=0, implementation="numpy
         res = networkx.spring_layout(G, dim=3, iterations=iterations, pos=init, seed=seed)
         pos[:, points] = np.array([res[v] for v in vertices], dtype=float).T
 
+    # In the layout the repulsion pushes a centre off its face, so that the
+    # fan of the face is a cone; at the mean of the points of its boundary
+    # it is as flat as the boundary allows. The fan goes once around the
+    # boundary walk, so the second point of its triangles runs over the
+    # boundary points, which a walk may meet several times: a point is
+    # counted once, through the distinct pairs (centre, point).
     tri = mesh.triangles()
-    tface = mesh.triangle_faces()
-    for f in large:
-        others = np.unique(tri[tface == f][:, 1:])
-        pos[:, mesh.face_centre(f)] = pos[:, others].mean(axis=1)
+    key = np.unique(tri[:, 0].astype(np.int64) * n + tri[:, 1])
+    centres = key // n
+    ends = key % n
+    count = np.bincount(centres, minlength=n)
+    for d in range(3):
+        pos[d] = np.where(count > 0,
+                          np.bincount(centres, weights=pos[d, ends], minlength=n)
+                          / np.maximum(count, 1), pos[d])
     return pos

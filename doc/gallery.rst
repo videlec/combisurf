@@ -30,13 +30,13 @@ the sizes of the edges and of the vertices.
              edge_colors={"red": [0]}, vertex_colors={"green": [0]},
              edge_size=0.02, vertex_size=0.04)
 
-More points on the edges, and transparent faces.
+More points on the edges, and opaque faces.
 
 .. jupyter-execute::
 
     from combisurf import OrientedMap
     m = OrientedMap(fp="(0,1,2)(~0,3,4)(~1,~4,5)(~2,~5,~3)")
-    m.plot3d(subdivide=3, face_opacity=0.5, two_sided=False)
+    m.plot3d(subdivide=3, face_opacity=1, two_sided=False)
 
 Cube
 ----
@@ -165,7 +165,8 @@ triangles cross are in red, as ``self_crossings()`` tells.
     P.refine_layout(200)
     P.set_view(elevation=70, azimuth=120)
     faces = P.mesh().triangle_faces()
-    crossing = sorted({int(faces[t]) for pair in P.self_crossings() for t in pair})
+    crossing = sorted({int(faces[t])
+                       for pair in P.self_crossings() for t in pair})
     P.set_style(face_colors={"red": crossing})
     P
 

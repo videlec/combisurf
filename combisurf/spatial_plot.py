@@ -114,7 +114,7 @@ DEFAULT_STYLE = {
     "edge_colors": EDGE_COLOR,
     "vertex_colors": VERTEX_COLOR,
     "two_sided": BACK_COLOR,
-    "face_opacity": 1,
+    "face_opacity": 0.5,
     "edge_size": DEFAULT_EDGE_SIZE,
     "vertex_size": DEFAULT_VERTEX_SIZE,
     "shading": True,
@@ -392,10 +392,10 @@ def resolve_style(mesh, style):
         sage: from combisurf.surface_mesh import SurfaceMesh
         sage: from combisurf.spatial_plot import resolve_style, DEFAULT_STYLE
         sage: m = OrientedMap(fp="(0,1,2)(~0,3,4)(~1,~4,5)(~2,~5,~3)")
-        sage: style = dict(DEFAULT_STYLE, face_opacity={0.5: [1]})
+        sage: style = dict(DEFAULT_STYLE, face_opacity={0.2: [1]})
         sage: r = resolve_style(SurfaceMesh(m), style)
         sage: r["face_opacity"].tolist()
-        [1.0, 0.5, 1.0, 1.0]
+        [0.5, 0.2, 0.5, 0.5]
         sage: r["edge_rgb"].shape
         (6, 3)
     """
@@ -482,7 +482,7 @@ class SpatialPlot:
     - ``two_sided`` -- the colour of the back side of the faces, or
       ``False`` for the front colour on both sides
 
-    - ``face_opacity`` -- a number between 0 and 1 (default 1)
+    - ``face_opacity`` -- a number between 0 and 1 (default 0.5)
 
     - ``edge_size``, ``vertex_size`` -- the width of the edges and the radius
       of the dots, in units of the picture normalised into the unit ball;
@@ -527,6 +527,11 @@ class SpatialPlot:
         [0]
 
     TESTS:
+
+    The default opacity of the faces::
+
+        sage: SpatialPlot(mesh, pos).style()["face_opacity"]
+        0.5
 
     The elements of the SVG::
 
@@ -613,7 +618,7 @@ class SpatialPlot:
         sage: tri = [e for e in root.iter(NS + 'path') if e.get('data-face') is not None]
         sage: len(tri), {e.get('fill-opacity') for e in tri}, {e.get('stroke') for e in tri}
         (12, {'0.5'}, {None})
-        sage: root = ET.fromstring(SpatialPlot(mesh, tetra(mesh)).svg())
+        sage: root = ET.fromstring(SpatialPlot(mesh, tetra(mesh), face_opacity=1).svg())
         sage: tri = [e for e in root.iter(NS + 'path') if e.get('data-face') is not None]
         sage: all(e.get('stroke') == e.get('fill') for e in tri)
         True
@@ -826,7 +831,8 @@ class SpatialPlot:
         :func:`~combisurf.layout.spatial_layout.spatial_layout` with its
         default implementation and options, started from the current
         coordinates, with the ``max_face_degree`` of the picture. The view,
-        the style and the recorded seed are kept.
+        the style and the recorded seed are kept. The centres of the faces
+        are placed again at the end, at the mean of their boundary.
 
         INPUT:
 
@@ -1410,7 +1416,7 @@ class SpatialPlot:
         The faces of one opacity make one set, the sets in increasing order of
         the opacities::
 
-            sage: Q = SpatialPlot(mesh, pos, face_opacity={0.5: [1]})
+            sage: Q = SpatialPlot(mesh, pos, face_opacity={0.5: [1], 1: [0, 2]})
             sage: [(len(S.face_list()), S.texture.opacity) for S in face_sets(Q)]
             [(4, 0.5), (8, 1.0)]
 
@@ -1502,7 +1508,7 @@ class SpatialPlot:
             sage: from combisurf.spatial_plot import SpatialPlot
             sage: mesh = SurfaceMesh(OrientedMap(vp="(0,1,2)(~0,~2,~1)"))
             sage: pos = np.arange(24).reshape(3, 8) ** 2
-            sage: P = SpatialPlot(mesh, pos)
+            sage: P = SpatialPlot(mesh, pos, face_opacity=1)
             sage: s = P.vrml()
             sage: print('\n'.join(s.splitlines()[:13]))
             #VRML V2.0 utf8
@@ -1527,7 +1533,7 @@ class SpatialPlot:
 
         One face set per opacity::
 
-            sage: s = SpatialPlot(mesh, pos, face_opacity={0.5: [1]}).vrml()
+            sage: s = SpatialPlot(mesh, pos, face_opacity={0.5: [1], 1: [0, 2]}).vrml()
             sage: s.count('DEF '), s.count('USE '), s.count('IndexedFaceSet')
             (1, 2, 2)
             sage: 'transparency 0.5\n' in s
