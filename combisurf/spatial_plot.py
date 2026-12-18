@@ -1664,12 +1664,15 @@ class SpatialPlot:
         out = ["v %.6f %.6f %.6f" % tuple(p) for p in self._pos.T.tolist()]
         triangles = mesh.triangles() + 1
         faces = mesh.triangle_faces()
+        order = np.argsort(faces, kind="stable")
+        triangles = triangles[order]
+        bounds = np.searchsorted(faces[order], np.arange(nf + 1))
         for f in range(nf):
             if f in hidden:
                 continue
             out.append("g face_%d" % f)
             out.extend("f %d %d %d" % tuple(t)
-                       for t in triangles[faces == f].tolist())
+                       for t in triangles[bounds[f]:bounds[f + 1]].tolist())
         for e in range(ne):
             out.append("g edge_%d" % e)
             out.append("l " + " ".join(str(i + 1) for i in mesh.edge_path(e)))

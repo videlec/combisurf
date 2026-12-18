@@ -4,6 +4,12 @@ combisurf: surface topology in SageMath
 combisurf is a Python package for working with flat surfaces in `SageMath
 <https://sagemath.org>`_.
 
+.. toctree::
+   :maxdepth: 1
+   :caption: Gallery
+
+   gallery
+
 Module Reference
 ================
 
