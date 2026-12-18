@@ -7,6 +7,7 @@ authors = [
 ]
 dependencies = [
   "cysignals",
+  "scipy",
 ]
 description = "Cell decomposition of surfaces in Python"
 requires-python = ">= 3.9"
@@ -195,6 +196,7 @@ hatch-cython = "*"
 cython = "*"
 c-compiler = "*"
 numpy = "*"
+scipy = "*"
 
 sagelib = "*"
 # matplotlib is needed to render the plots produced by the .plot() methods

@@ -2,13 +2,13 @@ version: 7
 platforms:
 - name: linux-64
   virtual-packages:
-  - __unix=0=0
+  - __unix=0
   - __linux=4.18
   - __glibc=2.28
   - __archspec=0=x86_64
 - name: osx-64
   virtual-packages:
-  - __unix=0=0
+  - __unix=0
   - __osx=13.0
   - __archspec=0=x86_64
 environments:
@@ -153,6 +153,7 @@ environments:
       - conda: https://conda.anaconda.org/conda-forge/linux-64/rw-0.9-hd590300_2.conda
       - conda: https://conda.anaconda.org/conda-forge/linux-64/sagelib-10.9-np2py312hfcacda7_0.conda
       - conda: https://conda.anaconda.org/conda-forge/linux-64/sagemath-db-conway-polynomials-0.5.0-ha878542_1.tar.bz2
+      - conda: https://conda.anaconda.org/conda-forge/linux-64/scipy-1.18.1-py312he827f4e_5.conda
       - conda: https://conda.anaconda.org/conda-forge/linux-64/singular-4.4.1.p5-h0d6ddee_0.conda
       - conda: https://conda.anaconda.org/conda-forge/linux-64/sirocco-2.1.1-ha2cd14c_0.conda
       - conda: https://conda.anaconda.org/conda-forge/linux-64/symmetrica-3.1.0-hb03c661_0.conda
@@ -448,6 +449,7 @@ environments:
       - conda: https://conda.anaconda.org/conda-forge/osx-64/rw-0.9-h10d778d_2.conda
       - conda: https://conda.anaconda.org/conda-forge/osx-64/sagelib-10.9-np2py312h208ed5b_0.conda
       - conda: https://conda.anaconda.org/conda-forge/osx-64/sagemath-db-conway-polynomials-0.5.0-h033912b_1.tar.bz2
+      - conda: https://conda.anaconda.org/conda-forge/osx-64/scipy-1.18.1-py312hc0b671c_5.conda
       - conda: https://conda.anaconda.org/conda-forge/osx-64/sigtool-codesign-0.1.3-h8c25ef7_1.conda
       - conda: https://conda.anaconda.org/conda-forge/osx-64/singular-4.4.1.p5-hca1a512_0.conda
       - conda: https://conda.anaconda.org/conda-forge/osx-64/sirocco-2.1.1-hd3b01ec_0.conda
@@ -612,6 +614,7 @@ environments:
       - conda: https://conda.anaconda.org/conda-forge/linux-64/rw-0.9-hd590300_2.conda
       - conda: https://conda.anaconda.org/conda-forge/linux-64/sagelib-10.9-np2py314h48e75e5_0.conda
       - conda: https://conda.anaconda.org/conda-forge/linux-64/sagemath-db-conway-polynomials-0.5.0-ha878542_1.tar.bz2
+      - conda: https://conda.anaconda.org/conda-forge/linux-64/scipy-1.18.1-py314hd3a7d6b_5.conda
       - conda: https://conda.anaconda.org/conda-forge/linux-64/singular-4.4.1.p5-h0d6ddee_0.conda
       - conda: https://conda.anaconda.org/conda-forge/linux-64/sirocco-2.1.1-ha2cd14c_0.conda
       - conda: https://conda.anaconda.org/conda-forge/linux-64/sqlalchemy-2.0.52-py314h0f05182_0.conda
@@ -1064,6 +1067,7 @@ environments:
       - conda: https://conda.anaconda.org/conda-forge/osx-64/rw-0.9-h10d778d_2.conda
       - conda: https://conda.anaconda.org/conda-forge/osx-64/sagelib-10.9-np2py314h2002717_0.conda
       - conda: https://conda.anaconda.org/conda-forge/osx-64/sagemath-db-conway-polynomials-0.5.0-h033912b_1.tar.bz2
+      - conda: https://conda.anaconda.org/conda-forge/osx-64/scipy-1.18.1-py314ha062116_5.conda
       - conda: https://conda.anaconda.org/conda-forge/osx-64/sigtool-codesign-0.1.3-h8c25ef7_1.conda
       - conda: https://conda.anaconda.org/conda-forge/osx-64/singular-4.4.1.p5-hca1a512_0.conda
       - conda: https://conda.anaconda.org/conda-forge/osx-64/sirocco-2.1.1-hd3b01ec_0.conda
@@ -1221,6 +1225,7 @@ environments:
       - conda: https://conda.anaconda.org/conda-forge/linux-64/rw-0.9-hd590300_2.conda
       - conda: https://conda.anaconda.org/conda-forge/linux-64/sagelib-10.9-np2py314h48e75e5_0.conda
       - conda: https://conda.anaconda.org/conda-forge/linux-64/sagemath-db-conway-polynomials-0.5.0-ha878542_1.tar.bz2
+      - conda: https://conda.anaconda.org/conda-forge/linux-64/scipy-1.18.1-py314hd3a7d6b_5.conda
       - conda: https://conda.anaconda.org/conda-forge/linux-64/singular-4.4.1.p5-h0d6ddee_0.conda
       - conda: https://conda.anaconda.org/conda-forge/linux-64/sirocco-2.1.1-ha2cd14c_0.conda
       - conda: https://conda.anaconda.org/conda-forge/linux-64/symmetrica-3.1.0-hb03c661_0.conda
@@ -1514,6 +1519,7 @@ environments:
       - conda: https://conda.anaconda.org/conda-forge/osx-64/rw-0.9-h10d778d_2.conda
       - conda: https://conda.anaconda.org/conda-forge/osx-64/sagelib-10.9-np2py314h2002717_0.conda
       - conda: https://conda.anaconda.org/conda-forge/osx-64/sagemath-db-conway-polynomials-0.5.0-h033912b_1.tar.bz2
+      - conda: https://conda.anaconda.org/conda-forge/osx-64/scipy-1.18.1-py314ha062116_5.conda
       - conda: https://conda.anaconda.org/conda-forge/osx-64/sigtool-codesign-0.1.3-h8c25ef7_1.conda
       - conda: https://conda.anaconda.org/conda-forge/osx-64/singular-4.4.1.p5-hca1a512_0.conda
       - conda: https://conda.anaconda.org/conda-forge/osx-64/sirocco-2.1.1-hd3b01ec_0.conda
@@ -2246,6 +2252,8 @@ packages:
   - mpfr >=4.2.2,<5.0a0
   license: LGPL-3.0-or-later
   license_family: LGPL
+  purls:
+  - pkg:pypi/gmpy2?source=hash-mapping
   run_exports: {}
   size: 327154
   timestamp: 1789115521824
@@ -2263,7 +2271,7 @@ packages:
   license: LGPL-3.0-or-later
   license_family: LGPL
   purls:
-  - pkg:pypi/gmpy2?source=compressed-mapping
+  - pkg:pypi/gmpy2?source=hash-mapping
   run_exports: {}
   size: 327549
   timestamp: 1789115529533
@@ -2391,7 +2399,7 @@ packages:
   license: BSD-3-Clause
   license_family: BSD
   purls:
-  - pkg:pypi/kiwisolver?source=compressed-mapping
+  - pkg:pypi/kiwisolver?source=hash-mapping
   run_exports: {}
   size: 75215
   timestamp: 1788505643992
@@ -2407,7 +2415,7 @@ packages:
   license: BSD-3-Clause
   license_family: BSD
   purls:
-  - pkg:pypi/kiwisolver?source=compressed-mapping
+  - pkg:pypi/kiwisolver?source=hash-mapping
   run_exports: {}
   size: 75620
   timestamp: 1788505651547
@@ -3892,6 +3900,8 @@ packages:
   - python_abi 3.12.* *_cp312
   license: GPL-3.0-or-later
   license_family: GPL
+  purls:
+  - pkg:pypi/pplpy?source=hash-mapping
   run_exports: {}
   size: 325223
   timestamp: 1780013786107
@@ -3949,6 +3959,8 @@ packages:
   - python_abi 3.12.* *_cp312
   license: GPL-3.0-or-later
   license_family: GPL
+  purls:
+  - pkg:pypi/primecountpy?source=hash-mapping
   run_exports: {}
   size: 40508
   timestamp: 1773248899255
@@ -4317,6 +4329,8 @@ packages:
   - gmp >=6.3.0,<7.0a0
   license: GPL-2.0-or-later
   license_family: GPL
+  purls:
+  - pkg:pypi/sagemath?source=hash-mapping
   run_exports: {}
   size: 66124022
   timestamp: 1780060433756
@@ -4413,6 +4427,54 @@ packages:
   run_exports: {}
   size: 163058
   timestamp: 1605282291322
+- conda: https://conda.anaconda.org/conda-forge/linux-64/scipy-1.18.1-py312he827f4e_5.conda
+  sha256: f00d42a5b3f108cf1a048d2083847adc70ef1497cf7b6cb2abf89eb1ac356b75
+  md5: 7b353f59899ef4a6d4c6c019c4e50110
+  depends:
+  - python
+  - numpy <2.8
+  - numpy >=2.0.0
+  - __glibc >=2.17,<3.0.a0
+  - libstdcxx >=15
+  - libgcc >=15
+  - libgfortran5 >=15.3.0
+  - libgfortran
+  - libcblas >=3.9.0,<4.0a0
+  - libblas >=3.9.0,<4.0a0
+  - numpy >=1.25,<3
+  - liblapack >=3.9.0,<4.0a0
+  - python_abi 3.12.* *_cp312
+  license: BSD-3-Clause
+  license_family: BSD
+  purls:
+  - pkg:pypi/scipy?source=compressed-mapping
+  run_exports: {}
+  size: 17861261
+  timestamp: 1796435914920
+- conda: https://conda.anaconda.org/conda-forge/linux-64/scipy-1.18.1-py314hd3a7d6b_5.conda
+  sha256: ef19ab6bd45c20f0324d8999a7bbb8e3f0a0a0999a2abd71757be9f0dd12c549
+  md5: e450c324a50155741a6b9bfda70afb90
+  depends:
+  - python
+  - numpy <2.8
+  - numpy >=2.0.0
+  - libstdcxx >=15
+  - libgcc >=15
+  - __glibc >=2.17,<3.0.a0
+  - libgfortran5 >=15.3.0
+  - libgfortran
+  - liblapack >=3.9.0,<4.0a0
+  - libcblas >=3.9.0,<4.0a0
+  - numpy >=1.25,<3
+  - python_abi 3.14.* *_cp314
+  - libblas >=3.9.0,<4.0a0
+  license: BSD-3-Clause
+  license_family: BSD
+  purls:
+  - pkg:pypi/scipy?source=hash-mapping
+  run_exports: {}
+  size: 18157334
+  timestamp: 1796435916740
 - conda: https://conda.anaconda.org/conda-forge/linux-64/singular-4.4.1.p5-h0d6ddee_0.conda
   sha256: c2b0db7fc4c31d025faeadb508470f6f48703499eebf7ef0de29c6e275ae7b8e
   md5: a7baea13bcb9bd0719721fd037b105e0
@@ -4465,7 +4527,7 @@ packages:
   license: MIT
   license_family: MIT
   purls:
-  - pkg:pypi/sqlalchemy?source=compressed-mapping
+  - pkg:pypi/sqlalchemy?source=hash-mapping
   run_exports: {}
   size: 4047549
   timestamp: 1786535232010
@@ -4805,8 +4867,7 @@ packages:
   depends:
   - python >=3.14
   license: BSD-3-Clause AND MIT AND EPL-2.0
-  purls:
-  - pkg:pypi/backports-zstd?source=compressed-mapping
+  purls: []
   run_exports: {}
   size: 7539
   timestamp: 1788491291925
@@ -5224,7 +5285,7 @@ packages:
   license: MIT
   license_family: MIT
   purls:
-  - pkg:pypi/hatchling?source=compressed-mapping
+  - pkg:pypi/hatchling?source=hash-mapping
   run_exports: {}
   size: 63014
   timestamp: 1789680937400
@@ -5586,7 +5647,7 @@ packages:
   license: BSD-3-Clause
   license_family: BSD
   purls:
-  - pkg:pypi/jupyterlab-widgets?source=compressed-mapping
+  - pkg:pypi/jupyterlab-widgets?source=hash-mapping
   run_exports: {}
   size: 219589
   timestamp: 1787045328396
@@ -6177,7 +6238,7 @@ packages:
   license: MIT
   license_family: MIT
   purls:
-  - pkg:pypi/build?source=compressed-mapping
+  - pkg:pypi/build?source=hash-mapping
   run_exports: {}
   size: 33461
   timestamp: 1787910624806
@@ -6335,7 +6396,7 @@ packages:
   license: MIT
   license_family: MIT
   purls:
-  - pkg:pypi/soupsieve?source=compressed-mapping
+  - pkg:pypi/soupsieve?source=hash-mapping
   run_exports: {}
   size: 39439
   timestamp: 1786202135509
@@ -6711,7 +6772,7 @@ packages:
   license: BSD-3-Clause
   license_family: BSD
   purls:
-  - pkg:pypi/widgetsnbextension?source=compressed-mapping
+  - pkg:pypi/widgetsnbextension?source=hash-mapping
   run_exports: {}
   size: 901988
   timestamp: 1787044664327
@@ -7054,7 +7115,7 @@ packages:
   - python_abi 3.14.* *_cp314
   license: BSD-3-Clause
   purls:
-  - pkg:pypi/contourpy?source=compressed-mapping
+  - pkg:pypi/contourpy?source=hash-mapping
   run_exports: {}
   size: 306897
   timestamp: 1789747025872
@@ -7165,7 +7226,7 @@ packages:
   license: MIT
   license_family: MIT
   purls:
-  - pkg:pypi/debugpy?source=compressed-mapping
+  - pkg:pypi/debugpy?source=hash-mapping
   run_exports: {}
   size: 2790531
   timestamp: 1789745374391
@@ -7282,7 +7343,7 @@ packages:
   license: MIT
   license_family: MIT
   purls:
-  - pkg:pypi/fonttools?source=compressed-mapping
+  - pkg:pypi/fonttools?source=hash-mapping
   run_exports: {}
   size: 3073488
   timestamp: 1789076572505
@@ -7298,7 +7359,7 @@ packages:
   license: MIT
   license_family: MIT
   purls:
-  - pkg:pypi/fonttools?source=compressed-mapping
+  - pkg:pypi/fonttools?source=hash-mapping
   run_exports: {}
   size: 3083672
   timestamp: 1789076862163
@@ -7494,6 +7555,8 @@ packages:
   - mpfr >=4.2.2,<5.0a0
   license: LGPL-3.0-or-later
   license_family: LGPL
+  purls:
+  - pkg:pypi/gmpy2?source=hash-mapping
   run_exports: {}
   size: 268624
   timestamp: 1789115682849
@@ -7510,7 +7573,7 @@ packages:
   license: LGPL-3.0-or-later
   license_family: LGPL
   purls:
-  - pkg:pypi/gmpy2?source=compressed-mapping
+  - pkg:pypi/gmpy2?source=hash-mapping
   run_exports: {}
   size: 267912
   timestamp: 1789115668767
@@ -7538,7 +7601,7 @@ packages:
   - python_abi 3.14.* *_cp314
   license: MIT
   purls:
-  - pkg:pypi/greenlet?source=compressed-mapping
+  - pkg:pypi/greenlet?source=hash-mapping
   run_exports: {}
   size: 266959
   timestamp: 1789809632691
@@ -9075,7 +9138,7 @@ packages:
   - libjpeg-turbo >=3.2.0,<4.0a0
   license: HPND
   purls:
-  - pkg:pypi/pillow?source=compressed-mapping
+  - pkg:pypi/pillow?source=hash-mapping
   run_exports: {}
   size: 987673
   timestamp: 1789122814028
@@ -9098,7 +9161,7 @@ packages:
   - tk >=8.6.13,<8.7.0a0
   license: HPND
   purls:
-  - pkg:pypi/pillow?source=compressed-mapping
+  - pkg:pypi/pillow?source=hash-mapping
   run_exports: {}
   size: 1030211
   timestamp: 1789122814028
@@ -9160,6 +9223,8 @@ packages:
   - python_abi 3.12.* *_cp312
   license: GPL-3.0-or-later
   license_family: GPL
+  purls:
+  - pkg:pypi/pplpy?source=hash-mapping
   run_exports: {}
   size: 276013
   timestamp: 1780050550518
@@ -9213,6 +9278,8 @@ packages:
   - python_abi 3.12.* *_cp312
   license: GPL-3.0-or-later
   license_family: GPL
+  purls:
+  - pkg:pypi/primecountpy?source=hash-mapping
   run_exports: {}
   size: 37064
   timestamp: 1773249654274
@@ -9257,7 +9324,7 @@ packages:
   license: BSD-3-Clause
   license_family: BSD
   purls:
-  - pkg:pypi/psutil?source=compressed-mapping
+  - pkg:pypi/psutil?source=hash-mapping
   run_exports: {}
   size: 236844
   timestamp: 1789682205071
@@ -9271,7 +9338,7 @@ packages:
   license: BSD-3-Clause
   license_family: BSD
   purls:
-  - pkg:pypi/psutil?source=compressed-mapping
+  - pkg:pypi/psutil?source=hash-mapping
   run_exports: {}
   size: 243244
   timestamp: 1789682189096
@@ -9407,7 +9474,7 @@ packages:
   license: BSD-3-Clause
   license_family: BSD
   purls:
-  - pkg:pypi/pyzmq?source=compressed-mapping
+  - pkg:pypi/pyzmq?source=hash-mapping
   run_exports: {}
   size: 202090
   timestamp: 1789730337471
@@ -9466,7 +9533,7 @@ packages:
   license: MIT
   license_family: MIT
   purls:
-  - pkg:pypi/ruff?source=compressed-mapping
+  - pkg:pypi/ruff?source=hash-mapping
   run_exports: {}
   size: 8862602
   timestamp: 1789115953083
@@ -9558,6 +9625,8 @@ packages:
   - iml >=1.0.5,<1.1.0a0
   license: GPL-2.0-or-later
   license_family: GPL
+  purls:
+  - pkg:pypi/sagemath?source=hash-mapping
   run_exports: {}
   size: 59610812
   timestamp: 1780060558673
@@ -9653,6 +9722,54 @@ packages:
   run_exports: {}
   size: 163023
   timestamp: 1605282310790
+- conda: https://conda.anaconda.org/conda-forge/osx-64/scipy-1.18.1-py312hc0b671c_5.conda
+  sha256: dadae7738a4c585bd55499f2c5423504538c31605b2b4101581fc903879f0d22
+  md5: 3d17205113b39b7e7cfd219ca351e274
+  depends:
+  - python
+  - numpy <2.8
+  - numpy >=2.0.0
+  - __osx >=11.0
+  - libcxx >=22
+  - libgfortran5 >=15.3.0
+  - libgfortran
+  - libgcc >=15
+  - python_abi 3.12.* *_cp312
+  - libblas >=3.9.0,<4.0a0
+  - numpy >=1.25,<3
+  - liblapack >=3.9.0,<4.0a0
+  - libcblas >=3.9.0,<4.0a0
+  license: BSD-3-Clause
+  license_family: BSD
+  purls:
+  - pkg:pypi/scipy?source=hash-mapping
+  run_exports: {}
+  size: 16180968
+  timestamp: 1796436015857
+- conda: https://conda.anaconda.org/conda-forge/osx-64/scipy-1.18.1-py314ha062116_5.conda
+  sha256: 16948de0ee4bda9f458bde19d6261414a4615b458e4d5f2125b92f4c1404f2ba
+  md5: 7698baa64fc2aca346ebda02dcb3c028
+  depends:
+  - python
+  - numpy <2.8
+  - numpy >=2.0.0
+  - libgfortran5 >=15.3.0
+  - libgfortran
+  - libgcc >=15
+  - libcxx >=22
+  - __osx >=11.0
+  - numpy >=1.25,<3
+  - liblapack >=3.9.0,<4.0a0
+  - libblas >=3.9.0,<4.0a0
+  - libcblas >=3.9.0,<4.0a0
+  - python_abi 3.14.* *_cp314
+  license: BSD-3-Clause
+  license_family: BSD
+  purls:
+  - pkg:pypi/scipy?source=hash-mapping
+  run_exports: {}
+  size: 16579035
+  timestamp: 1796436028726
 - conda: https://conda.anaconda.org/conda-forge/osx-64/sigtool-codesign-0.1.3-h8c25ef7_1.conda
   sha256: 37aac42f05e21b48a3b61b28ae624ed5a3d2acfcbaabf2cd10ef7762c4fb4c45
   md5: e7eb95a1f841fbbb8312dcd65963334f
@@ -9766,7 +9883,7 @@ packages:
   license: Apache-2.0
   license_family: Apache
   purls:
-  - pkg:pypi/tornado?source=compressed-mapping
+  - pkg:pypi/tornado?source=hash-mapping
   run_exports: {}
   size: 919420
   timestamp: 1789077224766

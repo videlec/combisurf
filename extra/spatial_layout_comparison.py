@@ -1,5 +1,5 @@
 r"""
-Compare two spring layouts in space of the meshes of oriented maps.
+Compare the spring layouts in space of the meshes of oriented maps.
 
 Usage, from the project root::
 
@@ -8,22 +8,27 @@ Usage, from the project root::
 ``DATA`` is a folder of files ``NAME.py``, each defining an oriented map
 ``M`` (it is run in a scope holding ``OrientedMap`` only); the maps are taken
 by number of edges, then by name, or only the maps ``NAME`` given. For each
-map and each value of ``subdivide`` (``False``, ``True``), the graph of the
-mesh (:meth:`~combisurf.surface_mesh.SurfaceMesh.layout_edges`, without the
-centres of the faces of degree above ``MAX_FACE_DEGREE``) is laid out in
-space by
+map and each value of ``subdivide`` (``False``, ``True``), the mesh is laid
+out by :func:`~combisurf.layout.spatial_layout.spatial_layout`, the centres
+of the faces of degree above ``MAX_FACE_DEGREE`` left out, in the columns
 
-- networkx: ``networkx.spring_layout(dim=3)``, seed 0;
-- SageMath: ``spring_layout_fast(dim=3)``, from the initial positions drawn
-  by ``numpy.random.default_rng(seed)`` for the seeds 0, 1 and 2, and once
-  without iteration, which times its preparation alone.
+- ``networkx``: ``implementation="networkx"``, seed 0;
+- ``sage``: ``implementation="sage"``, seeds 0, 1 and 2, and once without
+  iteration, which times its preparation alone (``sage-setup``);
+- ``numpy-plain``: the own layout without the face terms (``PLAIN``), seeds
+  0, 1 and 2;
+- ``numpy-faces``: the own layout with the face terms (``FACES``), seeds 0,
+  1 and 2.
 
-Each layout of a map runs in a fresh process. The centre of a face left out
-is then put at the mean of the other points of its triangles, and the pairs
-of triangles that cross are counted, those faces hidden. The script writes
+Every seed gives the same initial positions to every implementation. Each
+layout (column) of a map runs in a fresh process. The pairs of triangles
+that cross are counted, the faces whose centres are left out hidden. The
+table gives, per map and ``subdivide``, the number of points laid out, the
+time of seed 0 and the crossings of each seed per column. The script writes
 into ``OUT`` (created if missing) the picture of each layout,
 ``NAME-LAYOUT-sSUBDIVIDE-SEED.svg``, the table ``comparison.txt`` and the
-page ``contact-sheet.html``, which shows the pictures side by side.
+page ``contact-sheet.html``, which shows the pictures side by side, one
+column per layout and seed.
 
 networkx must be importable; it is not a dependency of combisurf.
 """
@@ -34,27 +39,39 @@ import sys
 import time
 from pathlib import Path
 
-import numpy as np
-
 import sage.all  # noqa: F401
 
 import networkx
+import scipy
 
-from sage.graphs.generic_graph_pyx import spring_layout_fast
-from sage.graphs.graph import Graph
 from sage.version import version as sage_version
 
 from combisurf import OrientedMap
-from combisurf.layout.spatial_layout import self_crossings
+from combisurf.layout.spatial_layout import self_crossings, spatial_layout
 from combisurf.spatial_plot import SpatialPlot
-from combisurf.surface_mesh import SurfaceMesh
+from combisurf.surface_mesh import SurfaceMesh, resolve_hidden_faces
 
 ITERATIONS = 100
 MAX_FACE_DEGREE = 200
-SAGE_SEEDS = (0, 1, 2)
-NETWORKX_SEED = 0
-LAYOUTS = ("networkx", "sage")
 SUBDIVIDES = (False, True)
+
+# The two variants of the own layout, chosen by a tuning on torus-grid-12,
+# sample-M1-E1000 and map1670 (both with subdivide=True), seeds 0 and 1: the
+# dense repulsion, since the truncated one at radii 2, 3 and 5 k added
+# crossings on two of the three maps; with the face terms, the spoke rest
+# lengths with hinges of strength 0.1, the fewest crossings in total among
+# the strengths 0.1 to 1 of the hinges and 0.5 to 2 of the spokes.
+PLAIN = {"repulsion": "dense", "face_lengths": False, "hinges": False}
+FACES = {"repulsion": "dense", "face_lengths": True, "spoke_strength": 1.0,
+         "hinges": True, "hinge_strength": 0.1}
+
+# Name, implementation, options and seeds of each layout.
+LAYOUTS = {
+    "networkx": ("networkx", {}, (0,)),
+    "sage": ("sage", {}, (0, 1, 2)),
+    "numpy-plain": ("numpy", PLAIN, (0, 1, 2)),
+    "numpy-faces": ("numpy", FACES, (0, 1, 2)),
+}
 
 
 def read_map(path):
@@ -79,62 +96,6 @@ def read_maps(data, names=None):
     return maps
 
 
-def layout_graph(mesh, max_face_degree=MAX_FACE_DEGREE):
-    r"""
-    Return the points and the edges of the graph of ``mesh`` that is laid
-    out, and the faces whose centres are left out.
-    """
-    large = [f for f, d in enumerate(mesh.face_degrees()) if d > max_face_degree]
-    left_out = {mesh.face_centre(f) for f in large}
-    points = [i for i in range(mesh.num_points()) if i not in left_out]
-    edges = mesh.layout_edges(max_face_degree=max_face_degree).tolist()
-    return points, edges, large
-
-
-def sage_layout(points, edges, seed, iterations=ITERATIONS):
-    r"""
-    Return the positions of ``spring_layout_fast`` from random initial
-    positions, and the time of the call.
-    """
-    G = Graph([points, edges], format="vertices_and_edges")
-    init = np.random.default_rng(seed).random((len(points), 3))
-    vpos = {v: init[i].tolist() for i, v in enumerate(points)}
-    t0 = time.perf_counter()
-    pos = spring_layout_fast(G, iterations=iterations, dim=3, vpos=vpos)
-    elapsed = time.perf_counter() - t0
-    return {v: list(pos[v]) for v in points}, elapsed
-
-
-def networkx_layout(points, edges, seed, iterations=ITERATIONS):
-    r"""
-    Return the positions of ``networkx.spring_layout`` and the time of the
-    call.
-    """
-    G = networkx.Graph()
-    G.add_nodes_from(points)
-    G.add_edges_from(edges)
-    t0 = time.perf_counter()
-    pos = networkx.spring_layout(G, dim=3, iterations=iterations, seed=seed)
-    elapsed = time.perf_counter() - t0
-    return {v: list(pos[v]) for v in points}, elapsed
-
-
-def mesh_positions(mesh, coords, large):
-    r"""
-    Return the array ``(3, n)`` of the positions, the centre of each face of
-    ``large`` at the mean of the other points of its triangles.
-    """
-    pos = np.zeros((3, mesh.num_points()))
-    for v, c in coords.items():
-        pos[:, v] = c
-    triangles = mesh.triangles()
-    faces = mesh.triangle_faces()
-    for f in large:
-        others = np.unique(triangles[faces == f][:, 1:])
-        pos[:, mesh.face_centre(f)] = pos[:, others].mean(axis=1)
-    return pos
-
-
 def svg_name(name, layout, subdivide, seed):
     return "%s-%s-s%s-%s.svg" % (name, layout, subdivide, seed)
 
@@ -143,26 +104,32 @@ def child(data, out, name, subdivide, layout):
     r"""
     Run one layout of one map and print one line per seed.
     """
+    implementation, options, seeds = LAYOUTS[layout]
     m = read_map(Path(data) / (name + ".py"))
     mesh = SurfaceMesh(m, subdivide=subdivide)
-    points, edges, large = layout_graph(mesh)
+    large = resolve_hidden_faces(mesh, None, max_face_degree=MAX_FACE_DEGREE)
+    points = mesh.num_points() - len(large)
+    runs = list(seeds)
     if layout == "sage":
-        _, setup = sage_layout(points, edges, 0, iterations=0)
-        print("RESULT", name, m.num_edges(), subdivide, layout, "setup",
-              len(points), "%.3f" % setup, "-", "-", flush=True)
-        runs = [(seed, sage_layout) for seed in SAGE_SEEDS]
-    else:
-        runs = [(NETWORKX_SEED, networkx_layout)]
-    for seed, run in runs:
-        coords, elapsed = run(points, edges, seed)
-        pos = mesh_positions(mesh, coords, large)
+        runs = ["setup"] + runs
+    for seed in runs:
+        t0 = time.perf_counter()
+        pos = spatial_layout(mesh, iterations=0 if seed == "setup" else ITERATIONS,
+                             seed=0 if seed == "setup" else seed,
+                             implementation=implementation,
+                             max_face_degree=MAX_FACE_DEGREE, **options)
+        elapsed = time.perf_counter() - t0
+        if seed == "setup":
+            print("RESULT", name, m.num_edges(), subdivide, layout, "setup",
+                  points, "%.3f" % elapsed, "-", "-", flush=True)
+            continue
         t0 = time.perf_counter()
         crossings = self_crossings(mesh, pos, hidden_faces=large)
         ctime = time.perf_counter() - t0
         SpatialPlot(mesh, pos, max_face_degree=MAX_FACE_DEGREE).save(
             Path(out) / svg_name(name, layout, subdivide, seed))
         print("RESULT", name, m.num_edges(), subdivide, layout, seed,
-              len(points), "%.3f" % elapsed, len(crossings), "%.3f" % ctime,
+              points, "%.3f" % elapsed, len(crossings), "%.3f" % ctime,
               flush=True)
 
 
@@ -182,6 +149,13 @@ def run_child(data, out, name, subdivide, layout):
     return rows
 
 
+def parameters():
+    def fmt(opts):
+        return ",".join("%s=%s" % kv for kv in sorted(opts.items()))
+    return ("%d iterations, max_face_degree=%d, numpy-plain: %s, numpy-faces: %s"
+            % (ITERATIONS, MAX_FACE_DEGREE, fmt(PLAIN), fmt(FACES)))
+
+
 def main(data, out, names):
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
@@ -193,47 +167,48 @@ def main(data, out, names):
             for layout in LAYOUTS:
                 for row in run_child(data, out, name, subdivide, layout):
                     res[layout, row[4]] = row
-            nx = res["networkx", str(NETWORKX_SEED)]
-            table.append({
-                "map": name, "edges": m.num_edges(), "subdivide": subdivide,
-                "points": nx[5], "nx-time": nx[6], "nx-cross": nx[7],
-                "sage-setup": res["sage", "setup"][6],
-                "sage-time": [res["sage", str(s)][6] for s in SAGE_SEEDS],
-                "sage-cross": [res["sage", str(s)][7] for s in SAGE_SEEDS]})
+            r = {"map": name, "edges": m.num_edges(), "subdivide": subdivide,
+                 "points": res["networkx", "0"][5],
+                 "sage-setup": res["sage", "setup"][6]}
+            for layout, (_, _, seeds) in LAYOUTS.items():
+                r[layout] = [(res[layout, str(s)][6], res[layout, str(s)][7])
+                             for s in seeds]
+            table.append(r)
 
-    header = ("map", "edges", "subdivide", "points", "nx-time", "nx-cross",
-              "sage-setup", "sage-time", "sage-cross(0,1,2)")
+    header = ["map", "edges", "subdivide", "points", "sage-setup"]
+    for layout, (_, _, seeds) in LAYOUTS.items():
+        header += ["%s-time" % layout,
+                   "%s-cross(%s)" % (layout, ",".join(str(s) for s in seeds))]
     lines = [header]
     for r in table:
-        lines.append((r["map"], str(r["edges"]), str(r["subdivide"]),
-                      r["points"], r["nx-time"], r["nx-cross"],
-                      r["sage-setup"], r["sage-time"][0],
-                      ",".join(r["sage-cross"])))
+        line = [r["map"], str(r["edges"]), str(r["subdivide"]), r["points"],
+                r["sage-setup"]]
+        for layout in LAYOUTS:
+            line += [r[layout][0][0], ",".join(c for _, c in r[layout])]
+        lines.append(line)
     widths = [max(len(line[i]) for line in lines) for i in range(len(header))]
-    text = ["%s SageMath %s networkx %s, %d iterations, max_face_degree=%d"
+    text = ["%s SageMath %s networkx %s scipy %s, %s"
             % (datetime.date.today(), sage_version, networkx.__version__,
-               ITERATIONS, MAX_FACE_DEGREE)]
+               scipy.__version__, parameters())]
     text += ["  ".join(c.ljust(w) for c, w in zip(line, widths)).rstrip()
              for line in lines]
     (out / "comparison.txt").write_text("\n".join(text) + "\n")
     print("\n".join(text))
 
-    cells = [("networkx", NETWORKX_SEED, "nx")]
-    cells += [("sage", s, "sage %d" % s) for s in SAGE_SEEDS]
+    cells = [(layout, i, seed) for layout, (_, _, seeds) in LAYOUTS.items()
+             for i, seed in enumerate(seeds)]
     page = ["<!DOCTYPE html>", "<html><head><meta charset=\"utf-8\">",
             "<title>Spatial layouts</title></head><body>",
             "<p>%s</p>" % html.escape(text[0]),
             "<table border=\"1\">",
-            "<tr><th>map</th>" + "".join("<th>%s</th>" % c[2] for c in cells)
+            "<tr><th>map</th>" + "".join("<th>%s %d</th>" % (layout, seed)
+                                         for layout, _, seed in cells)
             + "</tr>"]
     for r in table:
         row = ["<tr><td>%s<br>%s edges<br>subdivide=%s<br>%s points</td>"
                % (html.escape(r["map"]), r["edges"], r["subdivide"], r["points"])]
-        for layout, seed, _ in cells:
-            if layout == "networkx":
-                t, c = r["nx-time"], r["nx-cross"]
-            else:
-                t, c = r["sage-time"][seed], r["sage-cross"][seed]
+        for layout, i, seed in cells:
+            t, c = r[layout][i]
             src = svg_name(r["map"], layout, r["subdivide"], seed)
             row.append("<td><img src=\"%s\" width=\"300\"><br>%s s, %s crossings</td>"
                        % (html.escape(src), t, c))
