@@ -5,8 +5,9 @@ A :class:`SpatialPlot` draws a :class:`~combisurf.surface_mesh.SurfaceMesh`
 on coordinates given for each of its points: the faces are shaded triangles,
 the edges are segments, the vertices are dots. The picture is a static SVG:
 the triangles, the segments and the dots are sorted together from the back to
-the front (the painter's algorithm) and projected orthogonally, and no
-dependency is needed to write it.
+the front (the painter's algorithm) and projected orthogonally. The SVG text
+needs no dependency; the same sorted primitives give a matplotlib figure,
+through which the picture is also written as PDF or PNG.
 
 The coordinates are not computed here. A face is seen from its front side
 where its boundary is read counterclockwise, and from its back side
@@ -54,13 +55,15 @@ EXAMPLES::
 # ****************************************************************************
 
 import copy
+import numbers
 import operator
+import os
 
 import numpy as np
 
 from sage.plot.colors import Color
 
-from combisurf.layout.spatial_layout import self_crossings
+from combisurf.layout.spatial_layout import self_crossings, spatial_layout
 from combisurf.surface_mesh import _is_cell_list, _is_index, resolve_hidden_faces
 
 # The two sides of a face and the edges.
@@ -88,6 +91,17 @@ _LIGHT = np.array([0.3, 0.4, 0.86])
 _LIGHT = _LIGHT / np.linalg.norm(_LIGHT)
 
 SIZE = 600
+
+# Side of the square figure of matplotlib, in inches.
+FIGURE_SIZE = 6
+
+# Sides of the regular polygon that draws a dot in matplotlib, whose
+# collections of polygons have no circle: the polygon departs from its circle
+# by 1 - cos(pi/16), 2 % of the radius, which a dot of a few points does not
+# show.
+DOT_SIDES = 16
+
+SAVE_FORMATS = (".svg", ".pdf", ".png")
 
 DEFAULT_STYLE = {
     "face_colors": FRONT_COLOR,
@@ -407,11 +421,28 @@ def _hex(rgb):
         min(255, max(0, int(255 * v + 0.5))) for v in rgb)
 
 
+def _frozen_positions(pos, n):
+    r"""
+    Return ``pos`` as a read-only float array of shape ``(3, n)``, after
+    checking its shape and that its coordinates are finite.
+    """
+    pos = np.array(pos, dtype=float)
+    if pos.shape != (3, n):
+        raise ValueError("pos must have shape (3, %d), got %s"
+                         % (n, pos.shape))
+    if not np.isfinite(pos).all():
+        raise ValueError("pos must have finite coordinates")
+    # An array over an immutable ``bytes`` buffer cannot be made writable
+    # again by ``setflags``, unlike an array that owns its data.
+    return np.frombuffer(pos.tobytes(), dtype=float).reshape(3, n)
+
+
 class SpatialPlot:
     r"""
     The picture of a surface mesh on given coordinates.
 
-    The picture is a static SVG. The front side of a face is the one from
+    The picture is a static SVG (:meth:`svg`) or a matplotlib figure
+    (:meth:`matplotlib`), drawn from the same primitives. The front side of a face is the one from
     which its boundary is seen counterclockwise (the triangle ``[centre,
     start, end]`` of the mesh has its normal ``(start - centre) x (end -
     centre)`` towards the eye). A fixed light gives a flat shading to the
@@ -431,6 +462,9 @@ class SpatialPlot:
       of ``hidden_faces``.
 
     - ``elevation``, ``azimuth`` -- the view in degrees (default 20 and 30)
+
+    - ``seed`` -- ``None`` (default) or a non-negative integer, the seed of
+      the layout that gave ``pos``; it is only recorded (see :meth:`seed`)
 
     - ``face_colors``, ``edge_colors``, ``vertex_colors`` -- the colours of
       the front side of the faces, of the edges and of the dots of the
@@ -661,31 +695,37 @@ class SpatialPlot:
         Traceback (most recent call last):
         ...
         ValueError: give either the angles or a rotation, not both
-        sage: P.save("x.pdf")
+        sage: P.save("x.jpg")
         Traceback (most recent call last):
         ...
-        ValueError: only the extension .svg is supported, got 'x.pdf'
+        ValueError: the extension must be .svg, .pdf or .png, got 'x.jpg'
+        sage: SpatialPlot(mesh, pos, seed=-1)
+        Traceback (most recent call last):
+        ...
+        ValueError: seed must be non-negative, got -1
+        sage: SpatialPlot(mesh, pos, seed=1.5)
+        Traceback (most recent call last):
+        ...
+        TypeError: seed must be None or an integer, got 1.50000000000000
     """
     def __init__(self, mesh, pos, max_face_degree=None, elevation=20,
-                 azimuth=30, **style):
-        n = mesh.num_points()
-        pos = np.array(pos, dtype=float)
-        if pos.shape != (3, n):
-            raise ValueError("pos must have shape (3, %d), got %s"
-                             % (n, pos.shape))
-        if not np.isfinite(pos).all():
-            raise ValueError("pos must have finite coordinates")
-        # An array over an immutable ``bytes`` buffer cannot be made writable
-        # again by ``setflags``, unlike an array that owns its data.
-        pos = np.frombuffer(pos.tobytes(), dtype=float).reshape(3, n)
+                 azimuth=30, seed=None, **style):
+        pos = _frozen_positions(pos, mesh.num_points())
         if max_face_degree is not None:
             if not _is_index(max_face_degree):
                 raise ValueError("max_face_degree must be None or an integer, got %r"
                                  % (max_face_degree,))
             max_face_degree = operator.index(max_face_degree)
+        if seed is not None:
+            if not isinstance(seed, numbers.Integral):
+                raise TypeError("seed must be None or an integer, got %s" % (seed,))
+            seed = operator.index(seed)
+            if seed < 0:
+                raise ValueError("seed must be non-negative, got %d" % seed)
         self._mesh = mesh
         self._pos = pos
         self._max_face_degree = max_face_degree
+        self._seed = seed
         self._elevation = None
         self._azimuth = None
         self._rotation = None
@@ -746,6 +786,83 @@ class SpatialPlot:
             (3, 8)
         """
         return self._pos
+
+    def seed(self):
+        r"""
+        Return the seed of the layout that gave the coordinates.
+
+        OUTPUT: ``None`` if no seed was given, a non-negative integer
+        otherwise; the layout of
+        :func:`~combisurf.layout.spatial_layout.spatial_layout` from that
+        seed gives the coordinates again
+
+        EXAMPLES::
+
+            sage: from combisurf import OrientedMap
+            sage: from combisurf.surface_mesh import SurfaceMesh
+            sage: from combisurf.spatial_plot import SpatialPlot
+            sage: from combisurf.layout.spatial_layout import spatial_layout
+            sage: mesh = SurfaceMesh(OrientedMap(vp="(0,1,2)(~0,~2,~1)"))
+            sage: P = SpatialPlot(mesh, spatial_layout(mesh, seed=3), seed=3)
+            sage: P.seed()
+            3
+            sage: print(SpatialPlot(mesh, P.positions()).seed())
+            None
+        """
+        return self._seed
+
+    def refine_layout(self, iterations):
+        r"""
+        Run more iterations of the layout from the current coordinates.
+
+        The coordinates become those of
+        :func:`~combisurf.layout.spatial_layout.spatial_layout` with its
+        default implementation and options, started from the current
+        coordinates, with the ``max_face_degree`` of the picture. The view,
+        the style and the recorded seed are kept.
+
+        INPUT:
+
+        - ``iterations`` -- a non-negative integer
+
+        EXAMPLES::
+
+            sage: import numpy as np
+            sage: from combisurf import OrientedMap
+            sage: from combisurf.surface_mesh import SurfaceMesh
+            sage: from combisurf.spatial_plot import SpatialPlot
+            sage: from combisurf.layout.spatial_layout import spatial_layout
+            sage: m = OrientedMap(fp="(0,1,2)(~0,3,4)(~1,~4,5)(~2,~5,~3)")
+            sage: mesh = SurfaceMesh(m)
+            sage: P = SpatialPlot(mesh, spatial_layout(mesh, seed=3), seed=3,
+            ....:                 face_colors="red", elevation=10)
+            sage: before = P.positions()
+            sage: style, view = P.style(), P.view()
+            sage: P.refine_layout(0)
+            sage: bool((P.positions() == before).all())
+            True
+            sage: P.refine_layout(10)
+            sage: bool((P.positions() == before).all())
+            False
+            sage: P.style() == style, bool((P.view() == view).all()), P.seed()
+            (True, True, 3)
+            sage: P.positions().flags.writeable
+            False
+
+        TESTS::
+
+            sage: P.refine_layout(-1)
+            Traceback (most recent call last):
+            ...
+            ValueError: iterations must be non-negative, got -1
+            sage: P.refine_layout(1.5)
+            Traceback (most recent call last):
+            ...
+            TypeError: iterations must be an integer, got 1.50000000000000
+        """
+        pos = spatial_layout(self._mesh, pos=self._pos, iterations=iterations,
+                             max_face_degree=self._max_face_degree)
+        self._pos = _frozen_positions(pos, self._mesh.num_points())
 
     def set_view(self, elevation=None, azimuth=None, rotation=None):
         r"""
@@ -936,6 +1053,113 @@ class SpatialPlot:
         """
         return self_crossings(self._mesh, self._pos, self.hidden_faces())
 
+    def primitives(self):
+        r"""
+        Return the primitives of the picture, sorted from the back to the
+        front, with what is needed to draw them.
+
+        The primitives are the triangles of the faces that are not hidden,
+        all the segments, and the dots of the vertices of positive size, in
+        the order of :func:`project_and_sort`.
+
+        OUTPUT: a dictionary of arrays
+
+        - ``"points"`` -- the projected points, of shape ``(3, n)``: the first
+          two rows are the plane of the picture, in units of the unit ball of
+          the normalised picture, and the third one is the depth
+
+        - ``"order"`` -- the order in which to draw the primitives, a
+          permutation of ``range(t + s + d)``: an index below ``t`` is a
+          triangle, below ``t + s`` a segment, and a dot otherwise
+
+        - ``"triangles"`` -- shape ``(t, 3)``, indices of points;
+          ``"triangle_faces"``, ``"triangle_opacity"`` -- length ``t``, the
+          face in the map and its opacity; ``"triangle_rgb"`` -- shape ``(t,
+          3)``, the colour of the side seen, shaded
+
+        - ``"segments"`` -- shape ``(s, 2)``, indices of points;
+          ``"segment_edges"``, ``"segment_size"`` -- length ``s``, the edge in
+          the map and its width; ``"segment_rgb"`` -- shape ``(s, 3)``
+
+        - ``"dots"`` -- length ``d``, indices of points; ``"dot_vertices"``,
+          ``"dot_size"`` -- length ``d``, the vertex in the map and the
+          radius of its dot; ``"dot_rgb"`` -- shape ``(d, 3)``
+
+        The widths and the radii are in units of the normalised picture.
+
+        EXAMPLES::
+
+            sage: import numpy as np
+            sage: from combisurf import OrientedMap
+            sage: from combisurf.surface_mesh import SurfaceMesh
+            sage: from combisurf.spatial_plot import SpatialPlot
+            sage: mesh = SurfaceMesh(OrientedMap(vp="(0,1,2)(~0,~2,~1)"))
+            sage: P = SpatialPlot(mesh, np.arange(24).reshape(3, 8) ** 2,
+            ....:                 hidden_faces=[0])
+            sage: prim = P.primitives()
+            sage: len(prim["triangles"]), len(prim["segments"]), len(prim["dots"])
+            (8, 6, 2)
+            sage: sorted(prim["order"].tolist()) == list(range(16))
+            True
+            sage: sorted(set(prim["triangle_faces"].tolist()))
+            [1, 2]
+        """
+        mesh = self._mesh
+        style = self._style
+        res = resolve_style(mesh, style)
+        hidden = np.zeros(mesh_cell_counts(mesh)[2], dtype=bool)
+        hidden[self.hidden_faces()] = True
+        tri_ids = np.flatnonzero(~hidden[mesh.triangle_faces()])
+        triangles = mesh.triangles()[tri_ids]
+        segments = mesh.segments()
+        vertex_points = np.flatnonzero(mesh.point_dimensions() == 0)
+        vertex_cells = mesh.point_cells()[vertex_points]
+        dot_points = vertex_points[res["vertex_size"][vertex_cells] > 0]
+        order, p = project_and_sort(self._pos, triangles, segments,
+                                    dot_points, self._rotation)
+
+        nt = len(triangles)
+        faces = mesh.triangle_faces()[tri_ids]
+        if style["shading"]:
+            a, b, c = (p[:, triangles[:, i]] for i in range(3))
+            # the normal of [centre, start, end] is (start - centre) x
+            # (end - centre)
+            normal = np.cross((b - a).T, (c - a).T)
+            norm = np.linalg.norm(normal, axis=1)
+            norm[norm == 0] = 1
+            normal = normal / norm[:, None]
+            shade = 0.45 + 0.55 * np.abs(normal @ _LIGHT)
+            front = normal[:, 2] > 0
+        else:
+            shade = np.ones(nt)
+            if nt:
+                a, b, c = (p[:, triangles[:, i]] for i in range(3))
+                normal = np.cross((b - a).T, (c - a).T)
+                front = normal[:, 2] > 0
+            else:
+                front = np.zeros(0, dtype=bool)
+        tri_rgb = np.where(front[:, None], res["face_rgb"][faces],
+                           res["back_rgb"][faces]) * shade[:, None]
+
+        edges = mesh.segment_edges()
+        dot_vertices = mesh.point_cells()[dot_points].astype(np.int64)
+        return {
+            "points": p,
+            "order": order,
+            "triangles": triangles,
+            "triangle_faces": faces,
+            "triangle_rgb": tri_rgb,
+            "triangle_opacity": res["face_opacity"][faces],
+            "segments": segments,
+            "segment_edges": edges,
+            "segment_rgb": res["edge_rgb"][edges],
+            "segment_size": res["edge_size"][edges],
+            "dots": dot_points,
+            "dot_vertices": dot_vertices,
+            "dot_rgb": res["vertex_rgb"][dot_vertices],
+            "dot_size": res["vertex_size"][dot_vertices],
+        }
+
     def svg(self):
         r"""
         Return the picture as SVG text.
@@ -961,42 +1185,10 @@ class SpatialPlot:
             sage: s.count('<path'), s.count('<circle')
             (18, 2)
         """
-        mesh = self._mesh
-        style = self._style
-        res = resolve_style(mesh, style)
-        hidden = np.zeros(mesh_cell_counts(mesh)[2], dtype=bool)
-        hidden[self.hidden_faces()] = True
-        tri_ids = np.flatnonzero(~hidden[mesh.triangle_faces()])
-        triangles = mesh.triangles()[tri_ids]
-        segments = mesh.segments()
-        vertex_points = np.flatnonzero(mesh.point_dimensions() == 0)
-        vertex_cells = mesh.point_cells()[vertex_points]
-        dot_points = vertex_points[res["vertex_size"][vertex_cells] > 0]
-        order, p = project_and_sort(self._pos, triangles, segments,
-                                    dot_points, self._rotation)
-
+        prim = self.primitives()
+        p = prim["points"]
+        triangles, segments = prim["triangles"], prim["segments"]
         nt, ns = len(triangles), len(segments)
-        faces = mesh.triangle_faces()[tri_ids]
-        if style["shading"]:
-            a, b, c = (p[:, triangles[:, i]] for i in range(3))
-            # the normal of [centre, start, end] is (start - centre) x
-            # (end - centre)
-            normal = np.cross((b - a).T, (c - a).T)
-            norm = np.linalg.norm(normal, axis=1)
-            norm[norm == 0] = 1
-            normal = normal / norm[:, None]
-            shade = 0.45 + 0.55 * np.abs(normal @ _LIGHT)
-            front = normal[:, 2] > 0
-        else:
-            shade = np.ones(nt)
-            if nt:
-                a, b, c = (p[:, triangles[:, i]] for i in range(3))
-                normal = np.cross((b - a).T, (c - a).T)
-                front = normal[:, 2] > 0
-            else:
-                front = np.zeros(0, dtype=bool)
-        tri_rgb = np.where(front[:, None], res["face_rgb"][faces],
-                           res["back_rgb"][faces]) * shade[:, None]
 
         s = SIZE / 2
         x = s + s * p[0]
@@ -1004,13 +1196,13 @@ class SpatialPlot:
         out = ['<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 %d %d">'
                % (SIZE, SIZE),
                '<g stroke-linejoin="round" stroke-linecap="round">']
-        for k in order.tolist():
+        for k in prim["order"].tolist():
             if k < nt:
                 t = triangles[k].tolist()
-                f = int(faces[k])
+                f = int(prim["triangle_faces"][k])
                 d = "L".join("%.1f %.1f" % (x[i], y[i]) for i in t)
-                col = _hex(tri_rgb[k])
-                op = res["face_opacity"][f]
+                col = _hex(prim["triangle_rgb"][k])
+                op = prim["triangle_opacity"][k]
                 if op < 1:
                     out.append('<path d="M%sz" fill="%s" fill-opacity="%g" '
                                'data-face="%d"/>' % (d, col, op, f))
@@ -1019,21 +1211,110 @@ class SpatialPlot:
                                'stroke-width="%g" data-face="%d"/>'
                                % (d, col, col, SEAM_WIDTH, f))
             elif k < nt + ns:
-                i, j = segments[k - nt].tolist()
-                e = int(mesh.segment_edges()[k - nt])
+                k -= nt
+                i, j = segments[k].tolist()
+                e = int(prim["segment_edges"][k])
                 out.append('<path d="M%.1f %.1fL%.1f %.1f" fill="none" '
                            'stroke="%s" stroke-width="%.2f" data-edge="%d"/>'
-                           % (x[i], y[i], x[j], y[j], _hex(res["edge_rgb"][e]),
-                              res["edge_size"][e] * s, e))
+                           % (x[i], y[i], x[j], y[j], _hex(prim["segment_rgb"][k]),
+                              prim["segment_size"][k] * s, e))
             else:
-                i = int(dot_points[k - nt - ns])
-                v = int(mesh.point_cells()[i])
+                k -= nt + ns
+                i = int(prim["dots"][k])
+                v = int(prim["dot_vertices"][k])
                 out.append('<circle cx="%.1f" cy="%.1f" r="%.2f" fill="%s" '
                            'data-vertex="%d"/>'
-                           % (x[i], y[i], res["vertex_size"][v] * s,
-                              _hex(res["vertex_rgb"][v]), v))
+                           % (x[i], y[i], prim["dot_size"][k] * s,
+                              _hex(prim["dot_rgb"][k]), v))
         out.append("</g></svg>")
         return "\n".join(out)
+
+    def matplotlib(self):
+        r"""
+        Return the picture as a matplotlib figure.
+
+        The primitives of :meth:`primitives` are drawn in their order by one
+        ``PolyCollection``, so that the faces, the edges and the dots stay
+        interleaved as in the SVG: a triangle is a closed polygon, a segment
+        an open polygon of two points without fill, a dot a regular polygon.
+        The figure is a square with one axes filling it, without frame, in
+        which the unit ball of the normalised picture is the inscribed disc.
+        matplotlib is imported here only, and no backend is selected.
+
+        OUTPUT: a ``matplotlib.figure.Figure``
+
+        EXAMPLES::
+
+            sage: import numpy as np
+            sage: from combisurf import OrientedMap
+            sage: from combisurf.surface_mesh import SurfaceMesh
+            sage: from combisurf.spatial_plot import SpatialPlot
+            sage: mesh = SurfaceMesh(OrientedMap(vp="(0,1,2)(~0,~2,~1)"))
+            sage: P = SpatialPlot(mesh, np.arange(24).reshape(3, 8) ** 2)
+            sage: F = P.matplotlib()
+            sage: F
+            <Figure size 600x600 with 1 Axes>
+            sage: [c] = F.axes[0].collections
+            sage: s = P.svg()
+            sage: len(c.get_paths()) == s.count('<path') + s.count('<circle')
+            True
+        """
+        from matplotlib.figure import Figure
+        from matplotlib.collections import PolyCollection
+
+        prim = self.primitives()
+        p = prim["points"]
+        triangles, segments = prim["triangles"], prim["segments"]
+        nt, ns = len(triangles), len(segments)
+        # A size of the style, in units of the unit ball, is that many times
+        # the half side of the figure, in points (1/72 inch).
+        half = 72 * FIGURE_SIZE / 2
+        seam = SEAM_WIDTH / (SIZE / 2) * half
+        angles = 2 * np.pi * np.arange(DOT_SIDES) / DOT_SIDES
+        circle = np.stack([np.cos(angles), np.sin(angles)], axis=1)
+        clear = (0, 0, 0, 0)
+
+        polygons, faces, edges, widths = [], [], [], []
+        for k in prim["order"].tolist():
+            if k < nt:
+                # The first point is repeated: the collection is not closed,
+                # and the stroke would miss the last side.
+                t = triangles[k].tolist()
+                polygons.append(p[:2, t + t[:1]].T)
+                rgb = tuple(prim["triangle_rgb"][k])
+                op = float(prim["triangle_opacity"][k])
+                if op < 1:
+                    faces.append(rgb + (op,))
+                    edges.append(clear)
+                    widths.append(0)
+                else:
+                    faces.append(rgb + (1,))
+                    edges.append(rgb + (1,))
+                    widths.append(seam)
+            elif k < nt + ns:
+                k -= nt
+                polygons.append(p[:2, segments[k]].T)
+                faces.append(clear)
+                edges.append(tuple(prim["segment_rgb"][k]) + (1,))
+                widths.append(prim["segment_size"][k] * half)
+            else:
+                k -= nt + ns
+                i = int(prim["dots"][k])
+                polygons.append(p[:2, i] + prim["dot_size"][k] * circle)
+                faces.append(tuple(prim["dot_rgb"][k]) + (1,))
+                edges.append(clear)
+                widths.append(0)
+
+        fig = Figure(figsize=(FIGURE_SIZE, FIGURE_SIZE))
+        ax = fig.add_axes((0, 0, 1, 1))
+        ax.set_axis_off()
+        ax.set_xlim(-1, 1)
+        ax.set_ylim(-1, 1)
+        ax.set_aspect("equal")
+        ax.add_collection(PolyCollection(
+            polygons, closed=False, facecolors=faces, edgecolors=edges,
+            linewidths=widths, joinstyle="round", capstyle="round"))
+        return fig
 
     def _repr_svg_(self):
         r"""
@@ -1058,8 +1339,9 @@ class SpatialPlot:
 
         INPUT:
 
-        - ``filename`` -- a path ending with ``.svg``; no other format is
-          supported
+        - ``filename`` -- a path ending with ``.svg``, ``.pdf`` or ``.png``
+          (case ignored); the SVG text is :meth:`svg`, the PDF and the PNG
+          are written by matplotlib from :meth:`matplotlib`
 
         EXAMPLES::
 
@@ -1075,10 +1357,33 @@ class SpatialPlot:
             ....:     P.save(name)
             ....:     print(open(name).read() == P.svg())
             True
+
+        A PDF of one page (its page tree counts one page), and a PNG::
+
+            sage: with tempfile.TemporaryDirectory() as d:
+            ....:     P.save(os.path.join(d, 'a.pdf'))
+            ....:     P.save(os.path.join(d, 'a.PNG'))
+            ....:     pdf = open(os.path.join(d, 'a.pdf'), 'rb').read()
+            ....:     png = open(os.path.join(d, 'a.PNG'), 'rb').read()
+            sage: pdf.startswith(b'%PDF'), pdf.count(b'/Count 1')
+            (True, 1)
+            sage: png.startswith(b'\x89PNG\r\n\x1a\n')
+            True
+
+        TESTS::
+
+            sage: P.save('a.svgz')
+            Traceback (most recent call last):
+            ...
+            ValueError: the extension must be .svg, .pdf or .png, got 'a.svgz'
         """
         filename = str(filename)
-        if not filename.lower().endswith(".svg"):
-            raise ValueError("only the extension .svg is supported, got %r"
+        extension = os.path.splitext(filename)[1].lower()
+        if extension not in SAVE_FORMATS:
+            raise ValueError("the extension must be .svg, .pdf or .png, got %r"
                              % filename)
-        with open(filename, "w") as out:
-            out.write(self.svg())
+        if extension == ".svg":
+            with open(filename, "w") as out:
+                out.write(self.svg())
+        else:
+            self.matplotlib().savefig(filename)

@@ -60,6 +60,7 @@ from combisurf.permutation import (perm_init, perm_check, perm_trim, perm_cycles
                           perms_are_transitive, perm_edge_orbits)
 from combisurf.word import word_init, word_string
 from combisurf import isomorphism, isomorphism_naive
+from combisurf.layout.spatial_layout import MAX_FACE_DEGREE
 
 def check_relabelling(arg, ne):
     r"""
@@ -931,6 +932,204 @@ class OrientedMap:
                     edge_cols[c].extend(edge_list[e][i:i+2] for i in range(len(edge_list[e])-1))
 
         return G.plot(pos=pos, vertex_labels=False, edge_labels=edge_labels, vertex_colors=vertex_colors, edge_colors=edge_cols)
+
+    def plot3d(self, subdivide=True, algorithm="spring",
+               max_face_degree=MAX_FACE_DEGREE, iterations=100, seed=0,
+               attempts=1, pos3d=None, hidden_faces=None, **style):
+        r"""
+        Return a picture in space of the surface of this map.
+
+        The map is turned into a
+        :class:`~combisurf.surface_mesh.SurfaceMesh` (each face a fan of
+        triangles around a centre), whose points are placed in space by the
+        spring layout
+        :func:`~combisurf.layout.spatial_layout.spatial_layout`, and drawn
+        by a :class:`~combisurf.spatial_plot.SpatialPlot`. The picture is
+        one of the surface, not an embedding: its triangles may cross each
+        other, and :meth:`~combisurf.spatial_plot.SpatialPlot.self_crossings`
+        tells where.
+
+        INPUT:
+
+        - ``subdivide`` -- boolean, non-negative integer or callable (default
+          ``True``), forwarded to :class:`~combisurf.surface_mesh.SurfaceMesh`
+          (see :meth:`graph`)
+
+        - ``algorithm`` -- ``"spring"`` (default), the only layout; another
+          one goes through
+          :func:`~combisurf.layout.spatial_layout.spatial_layout` and
+          ``pos3d``
+
+        - ``max_face_degree`` -- ``None`` or an integer (default
+          :data:`~combisurf.layout.spatial_layout.MAX_FACE_DEGREE`); the
+          centres of the faces of larger degree are left out of the layout
+          and placed afterwards, and these faces are hidden when
+          ``hidden_faces`` is ``None``; with ``None``, no face is left out
+
+        - ``iterations`` -- a non-negative integer (default ``100``), the
+          iterations of the layout
+
+        - ``seed`` -- a non-negative integer (default ``0``), the seed of the
+          layout
+
+        - ``attempts`` -- a positive integer (default ``1``); the layout is
+          run from the seeds ``seed``, ..., ``seed + attempts - 1``, and the
+          one with the fewest pairs of crossing triangles (among those that
+          are drawn) is kept, the first one in case of a tie. Each attempt
+          costs one layout and, when ``attempts`` is more than one, one
+          crossing test.
+
+        - ``pos3d`` -- ``None`` (default) or the coordinates of the points of
+          the mesh, an array-like of shape ``(3, n)``; when given, no layout
+          runs, and ``iterations``, ``seed`` and ``attempts`` are not used
+
+        - ``hidden_faces`` -- ``None`` (default), ``True``, ``False`` or a
+          list of indices of faces: the faces that are not drawn (see
+          :class:`~combisurf.spatial_plot.SpatialPlot`)
+
+        - ``**style`` -- the other keys of the style of
+          :class:`~combisurf.spatial_plot.SpatialPlot` (colours, opacity,
+          sizes, shading, view); they are checked before the layout runs
+
+        OUTPUT: a :class:`~combisurf.spatial_plot.SpatialPlot`, which
+        records the seed of the layout kept (``None`` with ``pos3d``)
+
+        EXAMPLES:
+
+        The tetrahedron::
+
+            sage: from combisurf import OrientedMap
+            sage: m = OrientedMap(fp="(0,1,2)(~0,3,4)(~1,~4,5)(~2,~5,~3)")
+            sage: P = m.plot3d()
+            sage: P
+            Spatial plot of a surface mesh with 8 points, 6 segments and 12 triangles
+            sage: P.seed()
+            0
+            sage: [len(m.plot3d(seed=s).self_crossings()) for s in range(6)]
+            [0, 0, 0, 0, 0, 0]
+            sage: bool((m.plot3d(seed=3).positions() == m.plot3d(seed=3).positions()).all())
+            True
+
+        The torus of 3 x 3 squares, with the best of five layouts::
+
+            sage: t = OrientedMap(fp=[[0, 2, 25, 11], [1, 23, 12, 14], [3, 4, 6, 29],
+            ....:                     [5, 15, 16, 18], [7, 8, 10, 33], [9, 19, 20, 22],
+            ....:                     [13, 35, 24, 26], [17, 27, 28, 30], [21, 31, 32, 34]])
+            sage: t.num_edges(), t.genus()
+            (18, 1)
+            sage: P = t.plot3d(attempts=5)
+            sage: P.seed()
+            2
+            sage: bool((P.positions() == t.plot3d(seed=2).positions()).all())
+            True
+            sage: len(P.self_crossings()) <= len(t.plot3d().self_crossings())
+            True
+
+        Given coordinates are kept as they are::
+
+            sage: import numpy as np
+            sage: pos = np.random.default_rng(int(1)).random((3, 8))
+            sage: P = m.plot3d(pos3d=pos)
+            sage: bool((P.positions() == pos).all())
+            True
+            sage: print(P.seed())
+            None
+
+        The style::
+
+            sage: P = m.plot3d(face_colors={"orange": [0]}, edge_size=0.01)
+            sage: P.style()["face_colors"], P.style()["edge_size"]
+            ({'orange': [0]}, 0.0100000000000000)
+            sage: 'data-face' in m.plot3d(hidden_faces=True).svg()
+            False
+
+        The faces of degree above ``max_face_degree`` are hidden::
+
+            sage: m.plot3d(max_face_degree=2).hidden_faces()
+            [0, 1, 2, 3]
+            sage: m.plot3d(max_face_degree=None).hidden_faces()
+            []
+
+        TESTS:
+
+        The errors::
+
+            sage: m.plot3d(algorithm="tutte")
+            Traceback (most recent call last):
+            ...
+            ValueError: algorithm must be 'spring', got 'tutte'
+            sage: m.plot3d(attempts=0)
+            Traceback (most recent call last):
+            ...
+            ValueError: attempts must be positive, got 0
+            sage: m.plot3d(attempts=1.5)
+            Traceback (most recent call last):
+            ...
+            TypeError: attempts must be an integer, got 1.50000000000000
+            sage: OrientedMap("").plot3d()
+            Traceback (most recent call last):
+            ...
+            ValueError: the map has no edge
+            sage: OrientedMap(fp="(0,1,2)").plot3d()
+            Traceback (most recent call last):
+            ...
+            NotImplementedError: the map has a folded edge
+            sage: OrientedMap(fp="(0,1,2)(~0,~1,~2)(3,4,5)(~3,~4,~5)").plot3d()
+            Traceback (most recent call last):
+            ...
+            NotImplementedError: the map is not connected
+            sage: m.plot3d(colour="red")
+            Traceback (most recent call last):
+            ...
+            ValueError: unknown style key 'colour'
+            sage: m.plot3d(pos3d=pos[:, :7])
+            Traceback (most recent call last):
+            ...
+            ValueError: pos must have shape (3, 8), got (3, 7)
+
+        SEEALSO:
+
+        - :func:`~combisurf.layout.spatial_layout.spatial_layout` for the
+          layout and its options
+        - :class:`~combisurf.spatial_plot.SpatialPlot` for the style, the
+          view and the outputs
+        """
+        import numpy as np
+
+        from combisurf.surface_mesh import SurfaceMesh, resolve_hidden_faces
+        from combisurf.layout.spatial_layout import spatial_layout, self_crossings
+        from combisurf.spatial_plot import SpatialPlot
+
+        if algorithm != "spring":
+            raise ValueError("algorithm must be 'spring', got %r" % (algorithm,))
+        if not isinstance(attempts, numbers.Integral):
+            raise TypeError("attempts must be an integer, got %s" % (attempts,))
+        attempts = operator.index(attempts)
+        if attempts < 1:
+            raise ValueError("attempts must be positive, got %d" % attempts)
+
+        mesh = SurfaceMesh(self, subdivide=subdivide)
+        if pos3d is not None:
+            return SpatialPlot(mesh, pos3d, max_face_degree=max_face_degree,
+                               hidden_faces=hidden_faces, **style)
+
+        # The style is checked on placeholder coordinates, before the layout.
+        SpatialPlot(mesh, np.zeros((3, mesh.num_points())),
+                    max_face_degree=max_face_degree, hidden_faces=hidden_faces,
+                    **style)
+        hidden = resolve_hidden_faces(mesh, hidden_faces, max_face_degree)
+        best = None
+        for i in range(attempts):
+            # The first layout checks ``seed`` before any arithmetic on it.
+            s = seed + i if i else seed
+            pos = spatial_layout(mesh, iterations=iterations, seed=s,
+                                 max_face_degree=max_face_degree)
+            count = len(self_crossings(mesh, pos, hidden)) if attempts > 1 else 0
+            if best is None or count < best[0]:
+                best = (count, s, pos)
+        _, kept, pos = best
+        return SpatialPlot(mesh, pos, max_face_degree=max_face_degree, seed=kept,
+                           hidden_faces=hidden_faces, **style)
 
     def __eq__(self, other):
         return self._vp == other._vp

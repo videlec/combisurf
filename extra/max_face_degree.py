@@ -1,7 +1,8 @@
 r"""
 Measure whether the centre of a large face is better in the spring layout in
-space or out of it, and print the threshold ``MAX_FACE_DEGREE`` of
-:mod:`combisurf.layout.spatial_layout` that the measure supports.
+space or out of it, and print the threshold that the rule below supports.
+The constant ``MAX_FACE_DEGREE`` of :mod:`combisurf.layout.spatial_layout`
+is chosen with this output in view.
 
 Usage, from the project root::
 

@@ -52,14 +52,11 @@ import scipy
 from sage.version import version as sage_version
 
 from combisurf import OrientedMap
-from combisurf.layout.spatial_layout import self_crossings, spatial_layout
+from combisurf.layout.spatial_layout import MAX_FACE_DEGREE, self_crossings, spatial_layout
 from combisurf.spatial_plot import SpatialPlot
 from combisurf.surface_mesh import SurfaceMesh, resolve_hidden_faces
 
 ITERATIONS = 100
-# The table was measured with the centres of the faces of degree above 200
-# left out, not at the MAX_FACE_DEGREE of the layout module.
-MAX_FACE_DEGREE = 200
 SUBDIVIDES = (False, True)
 
 # The two variants of the own layout, chosen by a tuning on torus-grid-12,

@@ -491,11 +491,18 @@ NUMPY_OPTIONS = {
 # the layout (``max_face_degree``). The centre of a face of degree d holds d
 # spokes, which pull the whole boundary of the face towards one point and
 # can fold the layout around it; left out, the boundary is held by its
-# segments only, and the centre is placed afterwards. Out wins only on the
-# two rows of the largest degrees, and on 5 of the 12 rows below. Printed by
-# ``extra/max_face_degree.py``, the crossing pairs among the triangles of
-# the other faces, the centre of the largest face in the layout or out of
-# it, seeds 0, 1 and 2, subdivide=True:
+# segments only, and the centre is placed afterwards.
+#
+# The table below shows no degree from which leaving the centre out always
+# lowers the crossings, but for the two rows of the largest degrees: the rule
+# of the script gives a value (its last line) that rests on these two maps
+# alone. The value is therefore set by the picture: the fan of triangles of
+# a face of hundreds of sides covers the picture, and such a face is hidden
+# by default.
+#
+# Printed by ``extra/max_face_degree.py``, the crossing pairs among the
+# triangles of the other faces, the centre of the largest face in the layout
+# or out of it, seeds 0, 1 and 2, subdivide=True:
 #
 #   map                   degree  next  points  in(0,1,2)       out(0,1,2)      in    out
 #   sample-M3-E4000+50    50      13    1927    611,439,593     564,477,838     1643  1879
@@ -513,7 +520,7 @@ NUMPY_OPTIONS = {
 #   map1670               1938    30    2188    244,213,266     215,254,181     723   650
 #   map2525               2625    102   3347    577,563,565     502,378,508     1705  1388
 #   max_face_degree: 1937
-MAX_FACE_DEGREE = 1937
+MAX_FACE_DEGREE = 200
 
 # Entries of a block of the dense repulsion (rows times points), to bound its
 # temporary arrays (a few arrays of that size, of 8 bytes per entry).
