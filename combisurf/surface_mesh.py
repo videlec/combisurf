@@ -202,6 +202,31 @@ class SurfaceMesh:
         True
         True
 
+    A map with an inactive edge has the counts of the same map after
+    ``relabel``, and its segments keep the edge indices::
+
+        sage: m = OrientedMap(fp="(0,1,2)(~0,3,4)(~1,~4,5)(~2,~5,~3)", mutable=True)
+        sage: m.delete_edge(0)
+        sage: mesh = SurfaceMesh(m)
+        sage: mesh
+        Surface mesh with 7 points, 5 segments and 10 triangles
+        sage: mesh.euler_characteristic()
+        2
+        sage: sorted(set(mesh.segment_edges().tolist()))
+        [1, 2, 3, 4, 5]
+        sage: r = m.copy(mutable=True)
+        sage: r.relabel()
+        sage: for s in (True, False, 1, 2):
+        ....:     a = SurfaceMesh(m, subdivide=s)
+        ....:     b = SurfaceMesh(r, subdivide=s)
+        ....:     print(a.num_points() == b.num_points(),
+        ....:           len(a.segments()) == len(b.segments()),
+        ....:           len(a.triangles()) == len(b.triangles()))
+        True True True
+        True True True
+        True True True
+        True True True
+
     The errors::
 
         sage: SurfaceMesh(OrientedMap(""))
@@ -510,7 +535,7 @@ class SurfaceMesh:
 
         INPUT:
 
-        - ``e`` -- an edge of the map
+        - ``e`` -- an active edge of the map
 
         OUTPUT: the list of points from the vertex of the half-edge ``2 e``
         to that of ``2 e + 1``, as the ``e``-th path of
@@ -526,7 +551,18 @@ class SurfaceMesh:
             [0, 2, 1]
             sage: mesh.edge_path(0) == m.graph()[3][0]
             True
+
+        An inactive edge has no path::
+
+            sage: m = OrientedMap(fp="(0,1,2)(~0,3,4)(~1,~4,5)(~2,~5,~3)", mutable=True)
+            sage: m.delete_edge(0)
+            sage: SurfaceMesh(m).edge_path(0)
+            Traceback (most recent call last):
+            ...
+            ValueError: e must be an edge of the map, got 0
         """
+        if self._paths[e] is None:
+            raise ValueError("e must be an edge of the map, got %s" % e)
         return list(self._paths[e])
 
     def face_centre(self, f):

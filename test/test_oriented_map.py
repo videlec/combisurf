@@ -261,6 +261,44 @@ def test_inactive_edge_zero():
     assert list(r.half_edges()) == [0, 1, 2, 3, 4, 5]
 
 
+def test_graph_inactive_edges():
+    import pytest
+    from combisurf import OrientedMap
+
+    t = OrientedMap(fp="(0,1,2)(~0,3,4)(~1,~4,5)(~2,~5,~3)", mutable=True)
+    t.delete_edge(0)
+    loop = OrientedMap(vp="(1,~1,2)(~2)")
+
+    cases = [
+        (t, True, "Graph", 4, [None, [0, 1], [1, 2], [2, 3], [3, 0], [3, 1]]),
+        (t, False, "Looped multi-graph", 4,
+         [None, [0, 1], [1, 2], [2, 3], [3, 0], [3, 1]]),
+        (t, 1, "Graph", 9,
+         [None, [0, 4, 1], [1, 5, 2], [2, 6, 3], [3, 7, 0], [3, 8, 1]]),
+        (t, 2, "Graph", 14,
+         [None, [0, 4, 5, 1], [1, 6, 7, 2], [2, 8, 9, 3], [3, 11, 10, 0],
+          [3, 13, 12, 1]]),
+        (loop, True, "Graph", 4, [None, [0, 2, 3, 0], [0, 1]]),
+        (loop, 1, "Multi-graph", 4, [None, [0, 2, 0], [0, 3, 1]]),
+    ]
+    for m, subdivide, kind, n, paths in cases:
+        G, embedding, root_edge, edge_vertices = m.graph(subdivide=subdivide)
+        assert G.num_verts() == n
+        assert str(G).startswith(kind)
+        assert G.vertices(sort=True) == list(range(n))
+        assert sorted(embedding) == list(range(n))
+        assert edge_vertices == paths
+        assert all(v >= 0 for v in G.vertices(sort=True))
+
+    assert t.graph()[2] == [3, 1]
+    assert t.graph(subdivide=1)[2] == [8, 1]
+
+    with pytest.raises(ValueError, match="inactive half-edge"):
+        t.graph(root=0)
+    with pytest.raises(ValueError, match="inactive half-edge"):
+        loop.graph(root=0)
+
+
 def test_reverse_orientation():
     for m0 in small_maps(folded=False):
         m1 = m0.copy(mutable=True)

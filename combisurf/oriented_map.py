@@ -742,7 +742,7 @@ class OrientedMap:
           map with a loop, where the loop becomes a double edge and ``G`` a
           multigraph); a callable chooses the subdivision count per edge.
 
-        - ``root`` (``None`` or a valid half-edge) -- if specified, it should be
+        - ``root`` (``None`` or an active half-edge) -- if specified, it should be
           a half-edge that is used to identify the external face in planar drawings
 
         OUTPUT: a 4-tuple ``(G, embedding, root_edge, edge_vertices)`` made of
@@ -755,7 +755,7 @@ class OrientedMap:
 
         - a list of lists of vertices of ``G`` where the list at position ``e`` is
           the list of vertices on ``G`` that are on the path representing the edge ``e``
-          in this oriented map
+          in this oriented map; the entry of an inactive edge is ``None``
 
         EXAMPLES::
 
@@ -801,6 +801,42 @@ class OrientedMap:
             2
             sage: OrientedMap(vp="(0,1,2)(~0,~2,~1)").graph(subdivide=1)[0]
             Graph on 5 vertices
+
+        An inactive edge is left out and its entry is ``None``::
+
+            sage: m = OrientedMap(fp="(0,1,2)(~0,3,4)(~1,~4,5)(~2,~5,~3)", mutable=True)
+            sage: m.delete_edge(0)
+            sage: G, em, root, edge_vertices = m.graph()
+            sage: G
+            Graph on 4 vertices
+            sage: edge_vertices
+            [None, [0, 1], [1, 2], [2, 3], [3, 0], [3, 1]]
+            sage: root
+            [3, 1]
+            sage: G, em, root, edge_vertices = m.graph(subdivide=1)
+            sage: G
+            Graph on 9 vertices
+            sage: edge_vertices
+            [None, [0, 4, 1], [1, 5, 2], [2, 6, 3], [3, 7, 0], [3, 8, 1]]
+            sage: m.graph(subdivide=2)[0]
+            Graph on 14 vertices
+            sage: m.graph(subdivide=False)[0]
+            Looped multi-graph on 4 vertices
+            sage: m.graph(root=0)
+            Traceback (most recent call last):
+            ...
+            ValueError: inactive half-edge (=0)
+
+        A map with a loop and an inactive edge::
+
+            sage: m = OrientedMap(vp="(1,~1,2)(~2)")
+            sage: m.graph()[3]
+            [None, [0, 2, 3, 0], [0, 1]]
+            sage: G, em, root, edge_vertices = m.graph(subdivide=1)
+            sage: G
+            Multi-graph on 4 vertices
+            sage: edge_vertices
+            [None, [0, 2, 0], [0, 3, 1]]
         """
         # NOTE: sage graphs use *clockwise* order for the neighbors
         if self.has_folded_edge():
@@ -808,9 +844,11 @@ class OrientedMap:
 
         if root is None:
             root = len(self._vp) - 2
+        else:
+            root = self._check_half_edge(root)
 
         vertices = self.vertices()
-        half_edge_to_vertex = [-1] * (2 * len(self._vp))
+        half_edge_to_vertex = [-1] * len(self._vp)
         for i, v in enumerate(vertices):
             for h in v:
                 half_edge_to_vertex[h] = i
@@ -834,7 +872,7 @@ class OrientedMap:
             # multiple edges
             allow_loops = (k == 0)
             has_loop = any(half_edge_to_vertex[2 * e] == half_edge_to_vertex[2 * e + 1]
-                           for e in range(len(self._vp) // 2))
+                           for e in self.edge_indices())
             allow_multiedges = (k == 0) or (k == 1 and has_loop)
             subdivide = lambda u, v, half_edge_list, h: k
         elif callable(subdivide):
@@ -857,7 +895,7 @@ class OrientedMap:
 
         # group half edges depending on their endpoints
         half_edges = collections.defaultdict(list)
-        for e in range(len(self._vp) // 2):
+        for e in self.edge_indices():
             u = half_edge_to_vertex[2 * e]
             v = half_edge_to_vertex[2 * e + 1]
             if u <= v:

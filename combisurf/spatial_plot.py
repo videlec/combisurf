@@ -276,12 +276,15 @@ def project_and_sort(points, triangles, segments, dots, rotation):
     return order, np.ascontiguousarray(p.T)
 
 
-def _cell_values(key, value, n, parse, default):
+def _cell_values(key, value, n, parse, default, active=None):
     r"""
     Return the list of the ``n`` parsed values of the style ``key``.
 
     ``value`` is one value for all cells, or a dictionary from values to
-    lists of cells; the cells that are not listed get ``default``.
+    lists of cells; the cells that are not listed get ``default``. If
+    ``active`` is not ``None``, it is the set of the cells that exist (the
+    edges of a map with inactive edges have gaps) and a listed cell outside
+    it is an error.
     """
     if not isinstance(value, dict):
         return [parse(key, value)] * n
@@ -299,6 +302,9 @@ def _cell_values(key, value, n, parse, default):
             if not 0 <= c < n:
                 raise ValueError("%s: the cell %d is not between 0 and %d"
                                  % (key, c, n - 1))
+            if active is not None and c not in active:
+                raise ValueError("%s: the cell %d is not an edge of the map"
+                                 % (key, c))
             if c in seen:
                 raise ValueError("%s: the cell %d is listed twice" % (key, c))
             seen.add(c)
@@ -348,6 +354,9 @@ def mesh_cell_counts(mesh):
     r"""
     Return the numbers of vertices, edges and faces of the map of ``mesh``.
 
+    The second number is one more than the largest edge index, the length of
+    the arrays indexed by edge: it counts the inactive edges, if any.
+
     EXAMPLES::
 
         sage: from combisurf import OrientedMap
@@ -356,12 +365,23 @@ def mesh_cell_counts(mesh):
         sage: m = OrientedMap(fp="(0,1,2)(~0,3,4)(~1,~4,5)(~2,~5,~3)")
         sage: mesh_cell_counts(SurfaceMesh(m))
         (4, 6, 4)
+        sage: m = OrientedMap(fp="(0,1,2)(~0,3,4)(~1,~4,5)(~2,~5,~3)", mutable=True)
+        sage: m.delete_edge(0)
+        sage: mesh_cell_counts(SurfaceMesh(m))
+        (4, 6, 3)
     """
     dims = mesh.point_dimensions()
     nv = int((dims == 0).sum())
     nf = int((dims == 2).sum())
     ne = int(mesh.segment_edges().max()) + 1
     return nv, ne, nf
+
+
+def _active_edges(mesh):
+    r"""
+    Return the sorted list of the active edges of the map of ``mesh``.
+    """
+    return np.unique(mesh.segment_edges()).tolist()
 
 
 def resolve_style(mesh, style):
@@ -404,7 +424,10 @@ def resolve_style(mesh, style):
              "two_sided": nf, "face_opacity": nf, "edge_size": ne,
              "vertex_size": nv}
     default = {k: _PARSERS[k](k, DEFAULT_STYLE[k]) for k in CELL_KEYS}
-    values = {k: _cell_values(k, style[k], cells[k], _PARSERS[k], default[k])
+    edges = set(_active_edges(mesh))
+    values = {k: _cell_values(k, style[k], cells[k], _PARSERS[k], default[k],
+                              edges if k in ("edge_colors", "edge_size")
+                              else None)
               for k in CELL_KEYS}
     face_rgb = np.array(values["face_colors"], dtype=float).reshape(nf, 3)
     back_rgb = face_rgb.copy()
@@ -668,6 +691,12 @@ class SpatialPlot:
         Traceback (most recent call last):
         ...
         ValueError: edge_colors: the cell 6 is not between 0 and 5
+        sage: m0 = OrientedMap(fp="(0,1,2)(~0,3,4)(~1,~4,5)(~2,~5,~3)", mutable=True)
+        sage: m0.delete_edge(0)
+        sage: m0.plot3d(edge_colors={'red': [0]})
+        Traceback (most recent call last):
+        ...
+        ValueError: edge_colors: the cell 0 is not an edge of the map
         sage: SpatialPlot(mesh, pos, edge_colors={'red': [1.5]})
         Traceback (most recent call last):
         ...
@@ -720,6 +749,28 @@ class SpatialPlot:
         Traceback (most recent call last):
         ...
         TypeError: seed must be None or an integer, got 1.50000000000000
+
+    A map with an inactive edge, here the edge 0 of the tetrahedron, is
+    drawn with its active edges only::
+
+        sage: import xml.etree.ElementTree as ET
+        sage: P = m0.plot3d()
+        sage: P
+        Spatial plot of a surface mesh with 7 points, 5 segments and 10 triangles
+        sage: root = ET.fromstring(P.svg())
+        sage: len([e for e in root.iter() if e.tag.endswith('path')])
+        15
+        sage: [g for g in P.obj().splitlines() if g.startswith('g edge')]
+        ['g edge_1', 'g edge_2', 'g edge_3', 'g edge_4', 'g edge_5']
+        sage: s = P.vrml()
+        sage: t = s[s.index('IndexedLineSet'):]
+        sage: colours = t[t.index('color ['):t.index('coordIndex')]
+        sage: lines = t[t.index('coordIndex'):]
+        sage: colours.count(','), lines.count(' -1,')
+        (5, 5)
+        sage: P.graphics3d()
+        Graphics3d Object
+        sage: P.set_style(edge_colors={'red': [1]})
     """
     def __init__(self, mesh, pos, max_face_degree=None, elevation=20,
                  azimuth=30, seed=None, **style):
@@ -1451,7 +1502,6 @@ class SpatialPlot:
 
         mesh = self._mesh
         res = resolve_style(mesh, self._style)
-        ne = mesh_cell_counts(mesh)[1]
         points = [tuple(p) for p in self._pos.T.tolist()]
         half = SIZE / 2
 
@@ -1467,7 +1517,7 @@ class SpatialPlot:
                 opacity=op))
         # One line per edge of the map rather than one per segment: a sum of
         # many small objects is slow to build and to render.
-        for e in range(ne):
+        for e in _active_edges(mesh):
             objects.append(line3d(
                 [points[i] for i in mesh.edge_path(e)],
                 color=tuple(res["edge_rgb"][e].tolist()),
@@ -1552,7 +1602,7 @@ class SpatialPlot:
         """
         mesh = self._mesh
         res = resolve_style(mesh, self._style)
-        ne = mesh_cell_counts(mesh)[1]
+        edges = _active_edges(mesh)
         triangles = mesh.triangles()
         faces = mesh.triangle_faces()
         out = ["#VRML V2.0 utf8"]
@@ -1591,10 +1641,10 @@ class SpatialPlot:
                     "  geometry IndexedLineSet {"])
         out.extend(coord)
         out.append("    colorPerVertex FALSE")
-        out.extend(color_node(res["edge_rgb"].tolist()))
+        out.extend(color_node(res["edge_rgb"][edges].tolist()))
         out.append("    coordIndex [")
         out.extend("      %s -1," % " ".join(str(i) for i in mesh.edge_path(e))
-                   for e in range(ne))
+                   for e in edges)
         out.extend(["    ]", "  }", "}"])
         return "\n".join(out) + "\n"
 
@@ -1665,7 +1715,7 @@ class SpatialPlot:
             [1, 2, 3, 4, 5, 6, 7, 8]
         """
         mesh = self._mesh
-        ne, nf = mesh_cell_counts(mesh)[1:]
+        nf = mesh_cell_counts(mesh)[2]
         hidden = set(self.hidden_faces())
         out = ["v %.6f %.6f %.6f" % tuple(p) for p in self._pos.T.tolist()]
         triangles = mesh.triangles() + 1
@@ -1679,7 +1729,7 @@ class SpatialPlot:
             out.append("g face_%d" % f)
             out.extend("f %d %d %d" % tuple(t)
                        for t in triangles[bounds[f]:bounds[f + 1]].tolist())
-        for e in range(ne):
+        for e in _active_edges(mesh):
             out.append("g edge_%d" % e)
             out.append("l " + " ".join(str(i + 1) for i in mesh.edge_path(e)))
         return "\n".join(out) + "\n"
