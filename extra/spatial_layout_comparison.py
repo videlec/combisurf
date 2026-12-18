@@ -57,6 +57,8 @@ from combisurf.spatial_plot import SpatialPlot
 from combisurf.surface_mesh import SurfaceMesh, resolve_hidden_faces
 
 ITERATIONS = 100
+# The table was measured with the centres of the faces of degree above 200
+# left out, not at the MAX_FACE_DEGREE of the layout module.
 MAX_FACE_DEGREE = 200
 SUBDIVIDES = (False, True)
 
@@ -69,12 +71,8 @@ SUBDIVIDES = (False, True)
 PLAIN = {"repulsion": "dense", "face_lengths": False, "hinges": False}
 FACES = {"repulsion": "dense", "face_lengths": True, "spoke_strength": 1.0,
          "hinges": True, "hinge_strength": 0.1}
-# The scaffolding after the layout of FACES, chosen by a tuning on the same
-# three maps, seeds 0 and 1, one parameter at a time around 2 rounds of 20
-# iterations: 2 rounds took fewer crossings in total than 1 and nearly as few
-# as 3 at about half the time of 3, and 20 iterations per round fewer than 10
-# and fewer than the plain layout with 40 more iterations; 50 per round took
-# fewer still, at more than twice the time.
+# The layout of FACES followed by 2 rounds of 20 iterations of the
+# scaffolding, the variant the column numpy-scaffold measures.
 SCAFFOLD = dict(FACES, scaffold=2, scaffold_iterations=20)
 
 # Name, implementation, options and seeds of each layout.

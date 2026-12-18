@@ -487,6 +487,34 @@ NUMPY_OPTIONS = {
     "scaffold_iterations": 20,
 }
 
+# The degree above which the entry point leaves the centre of a face out of
+# the layout (``max_face_degree``). The centre of a face of degree d holds d
+# spokes, which pull the whole boundary of the face towards one point and
+# can fold the layout around it; left out, the boundary is held by its
+# segments only, and the centre is placed afterwards. Out wins only on the
+# two rows of the largest degrees, and on 5 of the 12 rows below. Printed by
+# ``extra/max_face_degree.py``, the crossing pairs among the triangles of
+# the other faces, the centre of the largest face in the layout or out of
+# it, seeds 0, 1 and 2, subdivide=True:
+#
+#   map                   degree  next  points  in(0,1,2)       out(0,1,2)      in    out
+#   sample-M3-E4000+50    50      13    1927    611,439,593     564,477,838     1643  1879
+#   sample-M1-E4000+50    51      29    3290    2269,2177,2329  1956,2211,2499  6775  6666
+#   sample-M1-E4000+100   100     29    3283    1944,2139,1945  1934,1919,1901  6028  5754
+#   sample-M3-E4000+100   101     13    1902    496,470,288     505,636,269     1254  1410
+#   sample-M3-E4000+200   200     13    1855    466,466,372     582,560,310     1304  1452
+#   sample-M1-E4000+200   209     29    3248    1692,1938,1772  1597,1996,1809  5402  5402
+#   sample-M3-E4000+400   400     11    1760    334,472,395     358,339,452     1201  1149
+#   sample-M1-E4000+400   408     29    3149    1449,1650,1691  1657,1674,1568  4790  4899
+#   sample-M3-E4000+800   800     11    1569    163,178,192     200,206,232     533   638
+#   sample-M1-E4000+800   810     29    2766    1128,1079,1206  1129,955,1207   3413  3291
+#   sample-M1-E4000+1600  1600    29    1793    266,336,238     216,313,267     840   796
+#   sample-M3-E4000+1600  1601    8     1165    2,9,5           12,18,29        16    59
+#   map1670               1938    30    2188    244,213,266     215,254,181     723   650
+#   map2525               2625    102   3347    577,563,565     502,378,508     1705  1388
+#   max_face_degree: 1937
+MAX_FACE_DEGREE = 1937
+
 # Entries of a block of the dense repulsion (rows times points), to bound its
 # temporary arrays (a few arrays of that size, of 8 bytes per entry).
 _BLOCK_ENTRIES = 1 << 20
@@ -944,6 +972,18 @@ def cut_scaffold(scaffold, marked):
         [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
         sage: S1["triangle_origins"].tolist()
         [1, 3, 4, 5, 6, 7, 8, 9, 10, 11, 0, 0, 2, 2]
+
+    TESTS:
+
+    An empty list marks no side; an array of another type is refused::
+
+        sage: S0, ends = cut_scaffold(S, [])
+        sage: len(S0["sides"]) == len(S["sides"]), ends.shape
+        (True, (0, 2))
+        sage: cut_scaffold(S, [0.5])
+        Traceback (most recent call last):
+        ...
+        TypeError: marked must be a boolean array or an array of side indices, got dtype float64
     """
     sides = scaffold["sides"]
     rest = scaffold["side_rest"]
@@ -961,6 +1001,10 @@ def cut_scaffold(scaffold, marked):
             raise ValueError("marked must have length %d, got %s" % (ns, marked.shape))
         idx = np.flatnonzero(marked)
     else:
+        # An empty list becomes a float array: no side marked.
+        if marked.size and not np.issubdtype(marked.dtype, np.integer):
+            raise TypeError("marked must be a boolean array or an array of side "
+                            "indices, got dtype %s" % marked.dtype)
         idx = np.unique(marked.astype(np.int64).ravel())
         if len(idx) and not (0 <= idx[0] and idx[-1] < ns):
             raise ValueError("marked: the sides are between 0 and %d" % (ns - 1))
@@ -1207,15 +1251,15 @@ def scaffold_springs(scaffold, hinges=False, hinge_strength=0.1):
 
 def _dense_repulsion(q, k, weights=None):
     # The force k^2/d of every pair, as the weight k^2/d^2 on the difference
-    # of its two points, by blocks of rows: the squared distances are |a|^2 + |b|^2 - 2 a.b (a matrix
-    # product), and the force on a block is q_block * w.sum(1) - w @ q. The
-    # squared distance computed so loses about eps * (|a|^2 + |b|^2) to the
-    # cancellation; the points are centred, so |a| is at most the size of
-    # the layout, of order sqrt(n) k, and the error stays far below the floor
-    # _FLOOR * k^2 for any size a dense layout can afford, while the force
-    # of a pair closer than the floor is capped anyway. With weights, the
-    # force of a pair is multiplied by the product of the weights of its
-    # points.
+    # of its two points, by blocks of rows: the squared distances are
+    # |a|^2 + |b|^2 - 2 a.b (a matrix product), and the force on a block is
+    # q_block * w.sum(1) - w @ q. The squared distance computed so loses
+    # about eps * (|a|^2 + |b|^2) to the cancellation; the points are
+    # centred, so |a| is at most the size of the layout, of order sqrt(n) k,
+    # and the error stays far below the floor _FLOOR * k^2 for any size a
+    # dense layout can afford, while the force of a pair closer than the
+    # floor is capped anyway. With weights, the force of a pair is
+    # multiplied by the product of the weights of its points.
     n = len(q)
     k2 = k * k
     floor = _FLOOR * k2
@@ -1455,7 +1499,10 @@ def spatial_layout(mesh, pos=None, iterations=100, seed=0, implementation="numpy
       The repulsion of every pair is computed by blocks
       (``repulsion="dense"``), or restricted to the pairs closer than
       ``repulsion_radius * k`` and brought smoothly to 0 at that distance
-      (``repulsion="truncated"``, through a k-d tree of scipy).
+      (``repulsion="truncated"``, through a k-d tree of scipy). It is the
+      default because, of the three, it alone takes the faces into account
+      (the rest lengths of the spokes, the hinges), which lowers the
+      crossings.
 
       With ``scaffold=r``, the layout of the mesh is followed by at most
       ``r`` rounds on a scaffold (:func:`layout_scaffold`), a finer
@@ -1493,8 +1540,8 @@ def spatial_layout(mesh, pos=None, iterations=100, seed=0, implementation="numpy
 
     - ``iterations`` -- a non-negative integer (default ``100``)
 
-    - ``seed`` -- an integer (default ``0``), the seed of the initial
-      coordinates (and of networkx)
+    - ``seed`` -- a non-negative integer (default ``0``), the seed of the
+      initial coordinates (and of networkx)
 
     - ``implementation`` -- ``"numpy"`` (default), ``"sage"`` or
       ``"networkx"``
@@ -1525,13 +1572,8 @@ def spatial_layout(mesh, pos=None, iterations=100, seed=0, implementation="numpy
       rounds of the scaffolding
 
     - ``scaffold_iterations`` -- a non-negative integer (default ``20``),
-      the iterations of each round
-
-    .. TODO::
-
-        The defaults of the keywords of ``"numpy"``, and the default
-        implementation, are provisional: they are to be chosen on a
-        comparison of the layouts of a set of maps.
+      the iterations of each round; with ``0``, no round runs and the
+      result is that of ``scaffold=0``
 
     OUTPUT: a new float array of shape ``(3, n)``, one row per coordinate
     and one column per point of the mesh
@@ -1602,6 +1644,15 @@ def spatial_layout(mesh, pos=None, iterations=100, seed=0, implementation="numpy
         sage: bool((spatial_layout(mesh, scaffold=2) == X).all())
         True
         sage: bool((spatial_layout(mesh, scaffold=0) == X).all())
+        True
+
+    Without iteration in a round, no round runs::
+
+        sage: for mm, s in [(genus2, False), (theta, False)]:
+        ....:     mesh3 = SurfaceMesh(mm, subdivide=s)
+        ....:     a = spatial_layout(mesh3, scaffold=2, scaffold_iterations=0)
+        ....:     print(bool((a == spatial_layout(mesh3)).all()))
+        True
         True
 
     A centre left out is still placed at the mean of the other points of its
@@ -1701,6 +1752,10 @@ def spatial_layout(mesh, pos=None, iterations=100, seed=0, implementation="numpy
         Traceback (most recent call last):
         ...
         TypeError: iterations must be an integer, got 1.50000000000000
+        sage: spatial_layout(mesh, seed=-1)
+        Traceback (most recent call last):
+        ...
+        ValueError: seed must be non-negative, got -1
         sage: spatial_layout(mesh, scaffold=-1)
         Traceback (most recent call last):
         ...
@@ -1728,6 +1783,8 @@ def spatial_layout(mesh, pos=None, iterations=100, seed=0, implementation="numpy
     if not isinstance(seed, numbers.Integral):
         raise TypeError("seed must be an integer, got %s" % (seed,))
     seed = operator.index(seed)
+    if seed < 0:
+        raise ValueError("seed must be non-negative, got %d" % seed)
     if max_face_degree is not None:
         if not isinstance(max_face_degree, numbers.Integral):
             raise TypeError("max_face_degree must be None or an integer, got %s"
@@ -1761,7 +1818,7 @@ def spatial_layout(mesh, pos=None, iterations=100, seed=0, implementation="numpy
         p = np.ascontiguousarray(pos[:, points].T)
         _numpy_layout(p, local[ends], rest, strength, iterations, k,
                       opts["repulsion"], opts["repulsion_radius"])
-        if opts["scaffold"]:
+        if opts["scaffold"] and opts["scaffold_iterations"]:
             p = _scaffold_layout(mesh, p, k, opts["scaffold"], opts["scaffold_iterations"],
                                  seed, max_face_degree, opts)
         pos[:, points] = p.T
