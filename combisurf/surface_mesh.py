@@ -234,8 +234,10 @@ class SurfaceMesh:
         cells = list(range(nv)) + [None] * (n - nv) + list(range(len(faces)))
         segments = []
         segment_edges = []
+        first_segment = {}
         for e in m.edge_indices():
             path = paths[e]
+            first_segment[e] = len(segments)
             for i in range(1, len(path) - 1):
                 cells[path[i]] = e
             for a, b in zip(path, path[1:]):
@@ -244,14 +246,19 @@ class SurfaceMesh:
 
         triangles = []
         triangle_faces = []
+        triangle_segments = []
         for f, face in enumerate(faces):
             for h in face:
-                path = paths[h // 2]
+                e = h // 2
+                path = paths[e]
+                ids = range(first_segment[e], first_segment[e] + len(path) - 1)
                 if h % 2:
                     path = path[::-1]
-                for a, b in zip(path, path[1:]):
+                    ids = ids[::-1]
+                for (a, b), s in zip(zip(path, path[1:]), ids):
                     triangles.append((n + f, a, b))
                     triangle_faces.append(f)
+                    triangle_segments.append(s)
 
         self._map = m
         self._subdivide = subdivide
@@ -265,6 +272,7 @@ class SurfaceMesh:
         self._segment_edges = _frozen(segment_edges)
         self._triangles = _frozen(triangles).reshape(-1, 3)
         self._triangle_faces = _frozen(triangle_faces)
+        self._triangle_segments = _frozen(triangle_segments)
 
     def _repr_(self):
         r"""
@@ -432,6 +440,49 @@ class SurfaceMesh:
             [0, 0, 1, 1, 2, 2]
         """
         return self._triangle_faces
+
+    def triangle_segments(self):
+        r"""
+        Return the segment each triangle lies over.
+
+        The side ``(start, end)`` of a triangle is a segment of the mesh, run
+        in the direction of its face; this method tells which one, also when
+        several segments join the same two points.
+
+        OUTPUT: a read-only integer array of length :meth:`num_triangles`,
+        the index of a row of :meth:`segments` for each triangle
+
+        EXAMPLES::
+
+            sage: from combisurf import OrientedMap
+            sage: from combisurf.surface_mesh import SurfaceMesh
+            sage: mesh = SurfaceMesh(OrientedMap(vp="(0,1,2)(~0,~2,~1)"), subdivide=False)
+            sage: mesh.triangle_segments().tolist()
+            [0, 1, 0, 2, 1, 2]
+
+        The two ends of the segment of a triangle are its points ``start``
+        and ``end``, and each segment lies under exactly two triangles::
+
+            sage: from collections import Counter
+            sage: tetrahedron = OrientedMap(fp="(0,1,2)(~0,3,4)(~1,~4,5)(~2,~5,~3)")
+            sage: genus2 = OrientedMap(fp="(0,1,~0,~1,2,3,~2,~3)")
+            sage: for m in (tetrahedron, genus2):
+            ....:     for s in (True, 1, False):
+            ....:         mesh = SurfaceMesh(m, subdivide=s)
+            ....:         seg = mesh.segments()[mesh.triangle_segments()]
+            ....:         tri = mesh.triangles()
+            ....:         ends = all(set(a) == set(b) for a, b in zip(seg.tolist(), tri[:, 1:].tolist()))
+            ....:         count = Counter(mesh.triangle_segments().tolist())
+            ....:         twice = sorted(count) == list(range(mesh.num_segments())) and set(count.values()) == {2}
+            ....:         print(s, ends, twice)
+            True True True
+            1 True True
+            False True True
+            True True True
+            1 True True
+            False True True
+        """
+        return self._triangle_segments
 
     def face_degrees(self):
         r"""

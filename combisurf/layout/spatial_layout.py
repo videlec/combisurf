@@ -11,7 +11,11 @@ other.
 graph of the mesh: the own layout of this module, on numpy and scipy
 arrays, which can use the faces of the mesh (the rest lengths of the spokes
 and springs across the sides of the triangles, :func:`layout_springs`), or
-the spring layouts of SageMath and of networkx.
+the spring layouts of SageMath and of networkx. The own layout can refine
+its result on a scaffold, a triangulation of the surface finer than the
+mesh around the triangles that cross or have no shape of their own
+(:func:`layout_scaffold`, :func:`cut_scaffold`), which exists during the
+layout only.
 
 EXAMPLES::
 
@@ -92,7 +96,8 @@ def candidate_pairs(lo, hi):
     the three coordinates of a cell pack into one integer), and replaced by
     1 when every box is one and the same point. Each box is registered in
     every cell it meets, except the boxes meeting more than
-    ``MAX_CELLS_PER_BOX`` cells, which are compared with every box directly. Two closed boxes that overlap share a point, whose cell both
+    ``MAX_CELLS_PER_BOX`` cells, which are compared with every box
+    directly. Two closed boxes that overlap share a point, whose cell both
     meet, so the pairs of boxes registered in a common cell, with those of
     the large boxes, hold all the overlapping pairs; they are deduplicated,
     then kept when the boxes overlap.
@@ -117,13 +122,15 @@ def candidate_pairs(lo, hi):
 
     TESTS:
 
-    Many boxes in one cell, more pairs than are built at once::
+    Two groups of 300 equal boxes of side 1, each box in the 8 cells of
+    side 1 that it meets: the pairs of one cell fit in one run, those of
+    the 16 cells do not::
 
         sage: from combisurf.layout.spatial_layout import _CHUNK
         sage: lo = np.zeros((600, 3))
         sage: lo[300:] += 5
         sage: hi = lo + 1
-        sage: 300 * 299 > _CHUNK
+        sage: 300 * 299 // 2 < _CHUNK < 16 * (300 * 299 // 2)
         True
         sage: len(candidate_pairs(lo, hi)) == 2 * (300 * 299 // 2)
         True
@@ -476,6 +483,8 @@ NUMPY_OPTIONS = {
     "spoke_strength": 1.0,
     "hinges": True,
     "hinge_strength": 0.1,
+    "scaffold": 0,
+    "scaffold_iterations": 20,
 }
 
 # Entries of a block of the dense repulsion (rows times points), to bound its
@@ -519,7 +528,18 @@ def _check_options(implementation, options):
                                              opts["repulsion_radius"], positive=True)
     for name in ("spoke_strength", "hinge_strength"):
         opts[name] = _check_number(name, opts[name])
+    for name in ("scaffold", "scaffold_iterations"):
+        opts[name] = _check_count(name, opts[name])
     return opts
+
+
+def _check_count(name, x):
+    if not isinstance(x, numbers.Integral):
+        raise TypeError("%s must be an integer, got %s" % (name, x))
+    x = operator.index(x)
+    if x < 0:
+        raise ValueError("%s must be non-negative, got %d" % (name, x))
+    return x
 
 
 def _fan_sizes(mesh):
@@ -548,7 +568,7 @@ def _apothem(d, k):
 
 
 def layout_springs(mesh, k, max_face_degree=None, face_lengths=False,
-                   spoke_strength=1.0, hinges=False, hinge_strength=0.5):
+                   spoke_strength=1.0, hinges=False, hinge_strength=0.1):
     r"""
     Return the springs of the own layout of ``mesh``.
 
@@ -661,15 +681,541 @@ def layout_springs(mesh, k, max_face_degree=None, face_lengths=False,
             np.concatenate(rests), np.concatenate(strengths))
 
 
-def _dense_repulsion(q, k):
-    # The force k^2/d^2 along the unit vector of every pair, by blocks of
-    # rows: the squared distances are |a|^2 + |b|^2 - 2 a.b (a matrix
+def layout_scaffold(mesh, k, max_face_degree=None, face_lengths=False, spoke_strength=1.0):
+    r"""
+    Return the scaffold of the layout of ``mesh``: its points laid out, the
+    sides of its triangles and these triangles.
+
+    The scaffold is a triangulated surface that may be cut finer than the
+    mesh (:func:`cut_scaffold`). Its points are the points of the mesh laid
+    out: all of them but the centres of the faces of degree above
+    ``max_face_degree``, numbered in the order of the mesh. Its sides belong
+    to the surface, not to pairs of points: one per segment of the mesh (a
+    row of :meth:`~combisurf.surface_mesh.SurfaceMesh.segments`), at rest
+    length ``k`` and strength 1, and one per triangle of a face laid out,
+    its spoke ``centre - start``, at the rest length and strength of the
+    spokes in :func:`layout_springs`. Two segments joining the same two
+    points, or the two spokes of a face to the same point, are then
+    distinct sides, and every side is a side of at most two triangles. The
+    triangles are those of the faces laid out, with the side ``j`` joining
+    the corners ``j`` and ``j + 1`` (modulo 3): for a triangle ``[centre,
+    start, end]``, its spoke, the segment it lies over
+    (:meth:`~combisurf.surface_mesh.SurfaceMesh.triangle_segments`) and the
+    spoke of the next triangle of its fan.
+
+    INPUT:
+
+    - ``mesh`` -- a :class:`~combisurf.surface_mesh.SurfaceMesh`
+
+    - ``k`` -- a positive float, the natural length
+
+    - ``max_face_degree``, ``face_lengths``, ``spoke_strength`` -- as in
+      :func:`layout_springs`
+
+    OUTPUT: a dictionary of arrays:
+
+    - ``"num_points"`` -- the number of points
+
+    - ``"mesh_points"`` -- the points of the mesh, an integer array: the
+      point ``i`` of the scaffold is the point ``mesh_points[i]`` of the
+      mesh, and the points after them are not points of the mesh
+
+    - ``"sides"`` -- an integer array of shape ``(s, 2)``, the two ends of
+      each side
+
+    - ``"side_rest"``, ``"side_strength"`` -- two float arrays of length
+      ``s``, the rest length and the strength of each side
+
+    - ``"triangles"`` -- an integer array of shape ``(t, 3)``, the three
+      corners of each triangle, in the direction of the surface
+
+    - ``"triangle_sides"`` -- an integer array of shape ``(t, 3)``, the side
+      joining the corners ``j`` and ``j + 1`` of each triangle
+
+    - ``"triangle_reversed"`` -- a boolean array of shape ``(t, 3)``,
+      whether the side ``j`` runs from the corner ``j + 1`` to the corner
+      ``j``, its ends taken in the order of ``"sides"``; the two triangles
+      of a side run it in opposite directions
+
+    - ``"triangle_origins"`` -- an integer array of length ``t``, the
+      triangle of the mesh (row of
+      :meth:`~combisurf.surface_mesh.SurfaceMesh.triangles`) each triangle
+      lies in
+
+    EXAMPLES:
+
+    The tetrahedron has 8 points, 18 sides and 12 triangles, and the map of
+    genus 2 with one vertex and one face, not subdivided, 2 points, 12
+    sides and 8 triangles; in both the points minus the sides plus the
+    triangles are the Euler characteristic, and every side is a side of two
+    triangles::
+
+        sage: from collections import Counter
+        sage: from combisurf import OrientedMap
+        sage: from combisurf.surface_mesh import SurfaceMesh
+        sage: from combisurf.layout.spatial_layout import layout_scaffold
+        sage: tetrahedron = SurfaceMesh(OrientedMap(fp="(0,1,2)(~0,3,4)(~1,~4,5)(~2,~5,~3)"))
+        sage: genus2 = SurfaceMesh(OrientedMap(fp="(0,1,~0,~1,2,3,~2,~3)"), subdivide=False)
+        sage: def counts(S):
+        ....:     p, s, t = S["num_points"], len(S["sides"]), len(S["triangles"])
+        ....:     twice = set(Counter(S["triangle_sides"].ravel().tolist()).values())
+        ....:     return p, s, t, p - s + t, twice
+        sage: counts(layout_scaffold(tetrahedron, 1.0))
+        (8, 18, 12, 2, {2})
+        sage: counts(layout_scaffold(genus2, 1.0))
+        (2, 12, 8, -2, {2})
+
+    The sides of a triangle join its corners::
+
+        sage: S = layout_scaffold(genus2, 1.0, face_lengths=True)
+        sage: S["triangles"][0].tolist(), S["sides"][S["triangle_sides"][0]].tolist()
+        ([1, 0, 0], [[1, 0], [0, 0], [1, 0]])
+        sage: S["triangle_reversed"][0].tolist()
+        [False, False, True]
+        sage: S["side_rest"][S["triangle_sides"][0]].round(6).tolist()
+        [1.306563, 1.0, 1.306563]
+
+    The centre of a face of degree above ``max_face_degree`` is not a
+    point, and the triangles of its face are not triangles::
+
+        sage: m = OrientedMap(fp="(0,1,2)(~0,3,4,5)(~1,~4)(~2,~5,~3)")
+        sage: mesh = SurfaceMesh(m)
+        sage: S = layout_scaffold(mesh, 1.0, max_face_degree=3)
+        sage: mesh.face_centre(1) in S["mesh_points"].tolist()
+        False
+        sage: sorted(set(mesh.triangle_faces()[S["triangle_origins"]].tolist()))
+        [0, 2, 3]
+    """
+    n = mesh.num_points()
+    tri = mesh.triangles()
+    tface = mesh.triangle_faces()
+    fan = _fan_sizes(mesh)
+    degrees = np.array(mesh.face_degrees())
+    laid_faces = np.ones(len(degrees), dtype=bool)
+    if max_face_degree is not None:
+        laid_faces = degrees <= max_face_degree
+    laid_points = np.ones(n, dtype=bool)
+    laid_points[n - len(degrees):][~laid_faces] = False
+    mesh_points = np.flatnonzero(laid_points)
+    local = np.full(n, -1, dtype=np.int64)
+    local[mesh_points] = np.arange(len(mesh_points))
+
+    segments = mesh.segments()
+    ns = len(segments)
+    ids = np.flatnonzero(laid_faces[tface])
+    t = len(ids)
+    # The spoke of the triangle ids[i] is the side ns + i; the next triangle
+    # of a fan, cyclically, is the next row of the mesh but at the end of
+    # the fan, as the triangles of a fan are consecutive.
+    first = np.searchsorted(tface, tface)
+    nxt = np.arange(len(tri)) + 1
+    last = nxt == first + fan[tface]
+    nxt[last] = first[last]
+    spoke = np.full(len(tri), -1, dtype=np.int64)
+    spoke[ids] = ns + np.arange(t)
+
+    sides = np.concatenate([segments, tri[ids][:, :2]])
+    rest = np.full(ns + t, float(k))
+    if face_lengths:
+        rest[ns:] = _circumradius(fan[tface[ids]], k)
+    strength = np.ones(ns + t)
+    strength[ns:] = spoke_strength
+
+    seg = mesh.triangle_segments()[ids]
+    tsides = np.stack([spoke[ids], seg, spoke[nxt[ids]]], axis=1)
+    # The two triangles over a segment run it in opposite directions: the
+    # one whose start is not the first end of the segment runs it backwards,
+    # and for a loop, whose ends are one point, the second of its two
+    # triangles.
+    loop = segments[seg, 0] == segments[seg, 1]
+    order = np.argsort(seg, kind="stable")
+    rank = np.zeros(t, dtype=bool)
+    rank[order[1:]] = seg[order[1:]] == seg[order[:-1]]
+    rev_seg = np.where(loop, rank, tri[ids, 1] != segments[seg, 0])
+    reversed_ = np.stack([np.zeros(t, dtype=bool), rev_seg, np.ones(t, dtype=bool)], axis=1)
+
+    return {"num_points": len(mesh_points),
+            "mesh_points": mesh_points,
+            "sides": local[sides].reshape(-1, 2),
+            "side_rest": rest,
+            "side_strength": strength,
+            "triangles": local[tri[ids]].reshape(-1, 3),
+            "triangle_sides": tsides.reshape(-1, 3),
+            "triangle_reversed": reversed_.reshape(-1, 3),
+            "triangle_origins": ids}
+
+
+def _flat_corners(L0, L1, L2):
+    # The corners of a flat triangle in the plane with the sides L0 (corners
+    # 0 and 1), L1 (1 and 2) and L2 (2 and 0), the corner 2 above the first
+    # side; a triangle whose lengths violate the triangle inequality is
+    # flattened onto the line of its first side.
+    x = (L0 * L0 + L2 * L2 - L1 * L1) / (2 * L0)
+    y = np.sqrt(np.maximum(L2 * L2 - x * x, 0))
+    return [np.array([0.0, 0.0]), np.array([L0, 0.0]), np.array([x, y])]
+
+
+def cut_scaffold(scaffold, marked):
+    r"""
+    Return the scaffold ``scaffold`` cut by the sides ``marked``.
+
+    Each marked side gets a new point and is replaced by its two halves, at
+    half its rest length and of the same strength. Each triangle is then
+    cut by its marked sides, so that two triangles sharing a side still
+    share its halves:
+
+    - one: in two, by the side from the new point to the opposite corner;
+
+    - two: in three, by the side joining the two new points and the shorter
+      (in rest length) of the two sides from a new point to the opposite
+      corner of the quadrilateral left;
+
+    - three: in four, by the three sides joining the new points.
+
+    A new side inside a triangle has strength 1 and rests at its length in
+    the flat triangle whose sides have the rest lengths of the triangle cut.
+    Each new triangle keeps the triangle of the mesh of the triangle it
+    comes from. The points of the scaffold keep their numbers, the new ones
+    come after them in the order of the marked sides.
+
+    INPUT:
+
+    - ``scaffold`` -- a scaffold, as returned by :func:`layout_scaffold` or
+      by this function
+
+    - ``marked`` -- a boolean array over the sides, or a list of indices of
+      sides
+
+    OUTPUT: a tuple ``(cut, ends)``: the new scaffold, and an integer array
+    of shape ``(m, 2)``, the two ends of the side cut by each new point
+
+    EXAMPLES:
+
+    Cutting every side of the scaffold of the tetrahedron gives 26 points,
+    72 sides and 48 triangles, and every side of that of the map of genus 2
+    with one vertex and one face, not subdivided, 14 points, 48 sides and 32
+    triangles; cutting one side adds a point, three sides and two
+    triangles. The Euler characteristic does not change, and every side
+    stays a side of two triangles::
+
+        sage: from collections import Counter
+        sage: import numpy as np
+        sage: from combisurf import OrientedMap
+        sage: from combisurf.surface_mesh import SurfaceMesh
+        sage: from combisurf.layout.spatial_layout import layout_scaffold, cut_scaffold
+        sage: tetrahedron = SurfaceMesh(OrientedMap(fp="(0,1,2)(~0,3,4)(~1,~4,5)(~2,~5,~3)"))
+        sage: genus2 = SurfaceMesh(OrientedMap(fp="(0,1,~0,~1,2,3,~2,~3)"), subdivide=False)
+        sage: def counts(S):
+        ....:     p, s, t = S["num_points"], len(S["sides"]), len(S["triangles"])
+        ....:     twice = set(Counter(S["triangle_sides"].ravel().tolist()).values())
+        ....:     return p, s, t, p - s + t, twice
+        sage: for mesh in (tetrahedron, genus2):
+        ....:     S = layout_scaffold(mesh, 1.0, face_lengths=True)
+        ....:     every = np.ones(len(S["sides"]), dtype=bool)
+        ....:     S1, _ = cut_scaffold(S, [0])
+        ....:     S2, _ = cut_scaffold(S, every)
+        ....:     S3, _ = cut_scaffold(S2, np.ones(len(S2["sides"]), dtype=bool))
+        ....:     print(counts(S), counts(S1), counts(S2), counts(S3))
+        (8, 18, 12, 2, {2}) (9, 21, 14, 2, {2}) (26, 72, 48, 2, {2}) (98, 288, 192, 2, {2})
+        (2, 12, 8, -2, {2}) (3, 15, 10, -2, {2}) (14, 48, 32, -2, {2}) (62, 192, 128, -2, {2})
+
+    The spoke 6 of the triangle ``[4, 0, 1]`` cut: its halves, at half its
+    rest length, follow the 17 sides kept, and the new point 8 joins the
+    corner 1 of that triangle, and the corner 2 of the triangle ``[4, 2,
+    0]`` on the other side of the spoke, by two new sides, at the length of
+    a median of the flat triangles::
+
+        sage: S = layout_scaffold(tetrahedron, 1.0, face_lengths=True)
+        sage: S["sides"][6].tolist(), round(float(S["side_rest"][6]), 6)
+        ([4, 0], 0.57735)
+        sage: S1, ends = cut_scaffold(S, [6])
+        sage: ends.tolist()
+        [[4, 0]]
+        sage: S1["sides"][17:].tolist()
+        [[4, 8], [8, 0], [8, 1], [8, 2]]
+        sage: S1["side_rest"][17:].round(6).tolist()
+        [0.288675, 0.288675, 0.763763, 0.763763]
+        sage: [T.tolist() for T in S1["triangles"][-4:]]
+        [[4, 8, 1], [8, 0, 1], [0, 8, 2], [8, 4, 2]]
+
+    The new triangles keep the triangle of the mesh they lie in::
+
+        sage: S["triangle_origins"].tolist()
+        [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+        sage: S1["triangle_origins"].tolist()
+        [1, 3, 4, 5, 6, 7, 8, 9, 10, 11, 0, 0, 2, 2]
+    """
+    sides = scaffold["sides"]
+    rest = scaffold["side_rest"]
+    strength = scaffold["side_strength"]
+    tri = scaffold["triangles"]
+    tsides = scaffold["triangle_sides"]
+    trev = scaffold["triangle_reversed"]
+    origins = scaffold["triangle_origins"]
+    ns = len(sides)
+    npts = scaffold["num_points"]
+
+    marked = np.asarray(marked)
+    if marked.dtype == bool:
+        if marked.shape != (ns,):
+            raise ValueError("marked must have length %d, got %s" % (ns, marked.shape))
+        idx = np.flatnonzero(marked)
+    else:
+        idx = np.unique(marked.astype(np.int64).ravel())
+        if len(idx) and not (0 <= idx[0] and idx[-1] < ns):
+            raise ValueError("marked: the sides are between 0 and %d" % (ns - 1))
+    m = len(idx)
+
+    keep = np.ones(ns, dtype=bool)
+    keep[idx] = False
+    base = int(keep.sum())
+    remap = np.full(ns, -1, dtype=np.int64)
+    remap[keep] = np.arange(base)
+    newpt = np.full(ns, -1, dtype=np.int64)
+    newpt[idx] = npts + np.arange(m)
+    # The half of the side s from its first end is base + 2 i, the one to
+    # its second end base + 2 i + 1, for the i-th marked side s.
+    first = np.full(ns, -1, dtype=np.int64)
+    first[idx] = base + 2 * np.arange(m)
+    halves = np.empty((2 * m, 2), dtype=np.int64)
+    halves[0::2, 0] = sides[idx, 0]
+    halves[0::2, 1] = newpt[idx]
+    halves[1::2, 0] = newpt[idx]
+    halves[1::2, 1] = sides[idx, 1]
+
+    new_sides = [sides[keep], halves]
+    new_rest = [rest[keep], np.repeat(rest[idx] / 2, 2)]
+    new_strength = [strength[keep], np.repeat(strength[idx], 2)]
+
+    hit = (~keep)[tsides]
+    plain = np.flatnonzero(~hit.any(axis=1))
+    out_tri = [tri[plain]]
+    out_sides = [remap[tsides[plain]]]
+    out_rev = [trev[plain]]
+    out_origins = [origins[plain]]
+
+    inner_ends, inner_rest = [], []
+    ntri, nsides, nrev, norigins = [], [], [], []
+
+    def inner(a, b, length):
+        # A new side from a to b; the triangle that creates it runs it
+        # forwards, the other one backwards.
+        inner_ends.append((a, b))
+        inner_rest.append(length)
+        return base + 2 * m + len(inner_ends) - 1
+
+    for t in np.flatnonzero(hit.any(axis=1)).tolist():
+        P = tri[t].tolist()
+        S = tsides[t].tolist()
+        R = trev[t].tolist()
+        X = _flat_corners(*(float(rest[s]) for s in S))
+        M = [newpt[s] for s in S]
+        XM = [(X[j] + X[(j + 1) % 3]) / 2 for j in range(3)]
+
+        def start(j):
+            # The half of the side j at the corner j, with its direction.
+            h = first[S[j]] + (1 if R[j] else 0)
+            return h, R[j]
+
+        def end(j):
+            # The half of the side j at the corner j + 1.
+            h = first[S[j]] + (0 if R[j] else 1)
+            return h, R[j]
+
+        def whole(j):
+            return remap[S[j]], R[j]
+
+        def add(corners, three, origin=origins[t]):
+            ntri.append(corners)
+            nsides.append([s for s, _ in three])
+            nrev.append([r for _, r in three])
+            norigins.append(origin)
+
+        cut = [j for j in range(3) if hit[t, j]]
+        if len(cut) == 1:
+            a = cut[0]
+            b, c = (a + 1) % 3, (a + 2) % 3
+            D = inner(M[a], P[c], float(np.hypot(*(XM[a] - X[c]))))
+            add([P[a], M[a], P[c]], [start(a), (D, False), whole(c)])
+            add([M[a], P[b], P[c]], [end(a), whole(b), (D, True)])
+        elif len(cut) == 2:
+            u = next(j for j in range(3) if not hit[t, j])
+            a, b = (u + 1) % 3, (u + 2) % 3
+            E = inner(M[a], M[b], float(np.hypot(*(XM[a] - XM[b]))))
+            add([M[a], P[b], M[b]], [end(a), start(b), (E, True)])
+            la = float(np.hypot(*(XM[a] - X[u])))
+            lb = float(np.hypot(*(XM[b] - X[a])))
+            if la <= lb:
+                D = inner(M[a], P[u], la)
+                add([P[a], M[a], P[u]], [start(a), (D, False), whole(u)])
+                add([M[a], M[b], P[u]], [(E, False), end(b), (D, True)])
+            else:
+                D = inner(M[b], P[a], lb)
+                add([P[a], M[a], M[b]], [start(a), (E, False), (D, False)])
+                add([P[a], M[b], P[u]], [(D, True), end(b), whole(u)])
+        else:
+            I01 = inner(M[0], M[1], float(np.hypot(*(XM[0] - XM[1]))))
+            I12 = inner(M[1], M[2], float(np.hypot(*(XM[1] - XM[2]))))
+            I20 = inner(M[2], M[0], float(np.hypot(*(XM[2] - XM[0]))))
+            add([P[0], M[0], M[2]], [start(0), (I20, True), end(2)])
+            add([M[0], P[1], M[1]], [end(0), start(1), (I01, True)])
+            add([M[2], M[1], P[2]], [(I12, True), end(1), start(2)])
+            add([M[0], M[1], M[2]], [(I01, False), (I12, False), (I20, False)])
+
+    new_sides.append(np.array(inner_ends, dtype=np.int64).reshape(-1, 2))
+    new_rest.append(np.array(inner_rest, dtype=float))
+    new_strength.append(np.ones(len(inner_ends)))
+    out_tri.append(np.array(ntri, dtype=np.int64).reshape(-1, 3))
+    out_sides.append(np.array(nsides, dtype=np.int64).reshape(-1, 3))
+    out_rev.append(np.array(nrev, dtype=bool).reshape(-1, 3))
+    out_origins.append(np.array(norigins, dtype=np.int64))
+
+    cut = {"num_points": npts + m,
+           "mesh_points": scaffold["mesh_points"],
+           "sides": np.concatenate(new_sides),
+           "side_rest": np.concatenate(new_rest),
+           "side_strength": np.concatenate(new_strength),
+           "triangles": np.concatenate(out_tri),
+           "triangle_sides": np.concatenate(out_sides),
+           "triangle_reversed": np.concatenate(out_rev),
+           "triangle_origins": np.concatenate(out_origins)}
+    return cut, sides[idx].reshape(-1, 2)
+
+
+def scaffold_springs(scaffold, hinges=False, hinge_strength=0.1):
+    r"""
+    Return the springs of the layout of the scaffold ``scaffold``.
+
+    The springs are its sides and, with ``hinges``, for each side of two
+    triangles, a spring of strength ``hinge_strength`` between the two
+    opposite corners, at their distance when the two triangles are
+    unfolded flat along the side, with the rest lengths of their sides; a
+    pair whose opposite corners are one point is skipped. Springs joining
+    the same two points are merged into one, the first one kept (the sides
+    come before the hinges), and a spring whose ends are one point is
+    dropped.
+
+    On an uncut scaffold built with ``face_lengths``, the unfolded lengths
+    are those of :func:`layout_springs` across the sides of a face of at
+    least three sides: the sum of the apothems across a segment, the chord
+    ``2 k cos(pi/d)`` across a spoke. They differ on a face of fewer than
+    three sides, whose triangles here have three sides of length ``k``, and
+    without ``face_lengths``, where every triangle here has three sides of
+    length ``k``; unlike :func:`layout_springs`, the hinges here also join
+    the triangles with a repeated point and those over parallel segments,
+    since a side tells which two triangles it belongs to.
+
+    INPUT:
+
+    - ``scaffold`` -- a scaffold (:func:`layout_scaffold`,
+      :func:`cut_scaffold`)
+
+    - ``hinges`` -- boolean (default ``False``)
+
+    - ``hinge_strength`` -- a non-negative float (default ``0.1``)
+
+    OUTPUT: a tuple ``(ends, rest, strength)``: an integer array of shape
+    ``(s, 2)`` of points of the scaffold, and two float arrays of length
+    ``s``
+
+    EXAMPLES:
+
+    On the tetrahedron with each edge cut in three, the springs of the
+    scaffold join the pairs of points of the springs of
+    :func:`layout_springs`, at the same rest lengths; the springs there
+    that join the same two points (the three hinges across the three
+    segments of an edge, the hinges of the two faces of an edge that join
+    two points of that edge) are one spring here::
+
+        sage: import numpy as np
+        sage: from combisurf import OrientedMap
+        sage: from combisurf.surface_mesh import SurfaceMesh
+        sage: from combisurf.layout.spatial_layout import (layout_scaffold,
+        ....:     scaffold_springs, layout_springs)
+        sage: mesh = SurfaceMesh(OrientedMap(fp="(0,1,2)(~0,3,4)(~1,~4,5)(~2,~5,~3)"),
+        ....:                    subdivide=2)
+        sage: S = layout_scaffold(mesh, 1.0, face_lengths=True)
+        sage: def springs(ends, rest, strength):
+        ....:     return sorted(set((min(a, b), max(a, b), round(float(r), 9))
+        ....:                       for (a, b), r in zip(ends.tolist(), rest)))
+        sage: A = scaffold_springs(S, hinges=True)
+        sage: B = layout_springs(mesh, 1.0, face_lengths=True, hinges=True)
+        sage: len(A[0]), len(B[0]), springs(*A) == springs(*B)
+        (84, 108, True)
+
+    On the theta graph, not subdivided, the three segments join the same
+    two points and are one spring; the spokes of a face of two sides are
+    one spring each way; the hinges across a segment join the centres of
+    two faces, at twice the height of an equilateral triangle::
+
+        sage: theta = SurfaceMesh(OrientedMap(vp="(0,1,2)(~0,~2,~1)"), subdivide=False)
+        sage: S = layout_scaffold(theta, 1.0, face_lengths=True)
+        sage: ends, rest, strength = scaffold_springs(S)
+        sage: ends.tolist()
+        [[0, 1], [2, 0], [2, 1], [3, 1], [3, 0], [4, 0], [4, 1]]
+        sage: ends, rest, strength = scaffold_springs(S, hinges=True)
+        sage: ends[7:].tolist(), rest[7:].round(6).tolist()
+        ([[2, 3], [2, 4], [3, 4]], [1.732051, 1.732051, 1.732051])
+    """
+    sides = scaffold["sides"]
+    rest = scaffold["side_rest"]
+    strength = scaffold["side_strength"]
+    ends, rests, strengths = [sides], [rest], [strength]
+    if hinges:
+        tri = scaffold["triangles"]
+        tsides = scaffold["triangle_sides"]
+        trev = scaffold["triangle_reversed"]
+        flat = tsides.ravel()
+        order = np.argsort(flat, kind="stable")
+        s = flat[order]
+        _, start, count = np.unique(s, return_index=True, return_counts=True)
+        start = start[count == 2]
+        occ = np.stack([order[start], order[start + 1]], axis=1)
+        side = s[start]
+        L = rest[side]
+        tt, jj = occ // 3, occ % 3
+        lengths = rest[tsides]
+        # The opposite corner of each occurrence, in the plane where the side
+        # runs from its first end at 0 to its second end at L, on the side of
+        # positive ordinates: its distances to the ends of the side are the
+        # rest lengths of the two other sides of its triangle, the side j + 2
+        # meeting the corner j and the side j + 1 the corner j + 1.
+        to_j = lengths[tt, (jj + 2) % 3]
+        to_j1 = lengths[tt, (jj + 1) % 3]
+        rv = trev[tt, jj]
+        to_a = np.where(rv, to_j1, to_j)
+        to_b = np.where(rv, to_j, to_j1)
+        x = (L[:, None] ** 2 + to_a ** 2 - to_b ** 2) / (2 * L[:, None])
+        y = np.sqrt(np.maximum(to_a ** 2 - x ** 2, 0))
+        unfolded = np.hypot(x[:, 0] - x[:, 1], y[:, 0] + y[:, 1])
+        opposite = tri[tt, (jj + 2) % 3]
+        ok = opposite[:, 0] != opposite[:, 1]
+        ends.append(opposite[ok])
+        rests.append(unfolded[ok])
+        strengths.append(np.full(int(ok.sum()), float(hinge_strength)))
+
+    ends = np.concatenate(ends).astype(np.int64).reshape(-1, 2)
+    rest = np.concatenate(rests)
+    strength = np.concatenate(strengths)
+    proper = np.flatnonzero(ends[:, 0] != ends[:, 1])
+    lo = np.minimum(ends[proper, 0], ends[proper, 1])
+    hi = np.maximum(ends[proper, 0], ends[proper, 1])
+    _, firsts = np.unique(lo * (int(ends.max(initial=0)) + 1) + hi, return_index=True)
+    kept = proper[np.sort(firsts)]
+    return ends[kept], rest[kept], strength[kept]
+
+
+def _dense_repulsion(q, k, weights=None):
+    # The force k^2/d of every pair, as the weight k^2/d^2 on the difference
+    # of its two points, by blocks of rows: the squared distances are |a|^2 + |b|^2 - 2 a.b (a matrix
     # product), and the force on a block is q_block * w.sum(1) - w @ q. The
     # squared distance computed so loses about eps * (|a|^2 + |b|^2) to the
     # cancellation; the points are centred, so |a| is at most the size of
     # the layout, of order sqrt(n) k, and the error stays far below the floor
     # _FLOOR * k^2 for any size a dense layout can afford, while the force
-    # of a pair closer than the floor is capped anyway.
+    # of a pair closer than the floor is capped anyway. With weights, the
+    # force of a pair is multiplied by the product of the weights of its
+    # points.
     n = len(q)
     k2 = k * k
     floor = _FLOOR * k2
@@ -683,12 +1229,17 @@ def _dense_repulsion(q, k):
         w = k2 / d2
         rows = np.arange(len(b))
         w[rows, s + rows] = 0
-        out[s:s + block] = b * w.sum(axis=1)[:, None] - w @ q
+        if weights is None:
+            out[s:s + block] = b * w.sum(axis=1)[:, None] - w @ q
+        else:
+            w *= weights[None, :]
+            out[s:s + block] = (b * w.sum(axis=1)[:, None] - w @ q) * weights[s:s + block, None]
     return out
 
 
-def _truncated_repulsion(q, k, radius):
-    # The force k^2/d^2 times (1 - d^2/R^2)^2 on the pairs within R: the
+def _truncated_repulsion(q, k, radius, weights=None):
+    # The force k^2/d times (1 - d^2/R^2)^2 on the pairs within R, as the
+    # weight k^2/d^2 (1 - d^2/R^2)^2 on the difference of the two points: the
     # factor and its derivative vanish at R, so a pair entering the radius
     # adds no jump to the force.
     from scipy.spatial import cKDTree
@@ -704,6 +1255,8 @@ def _truncated_repulsion(q, k, radius):
     delta = q[i] - q[j]
     d2 = np.maximum(np.einsum("ij,ij->i", delta, delta), _FLOOR * k2)
     w = k2 / d2 * (1 - np.minimum(d2 / R2, 1)) ** 2
+    if weights is not None:
+        w *= weights[i] * weights[j]
     f = delta * w[:, None]
     for c in range(3):
         out[:, c] = (np.bincount(i, f[:, c], minlength=n)
@@ -711,9 +1264,12 @@ def _truncated_repulsion(q, k, radius):
     return out
 
 
-def _numpy_layout(p, ends, rest, strength, iterations, k, repulsion, radius):
+def _numpy_layout(p, ends, rest, strength, iterations, k, repulsion, radius,
+                  t0=None, weights=None):
     # The own spring layout on the points p of shape (n, 3), in place; see
-    # spatial_layout for the model.
+    # spatial_layout for the model. The temperature starts at t0, or by
+    # default at a tenth of the extent of p (k if larger); the weights, if
+    # given, multiply the repulsion of a pair by the weights of its points.
     from scipy.sparse import csr_matrix
 
     n = len(p)
@@ -724,14 +1280,15 @@ def _numpy_layout(p, ends, rest, strength, iterations, k, repulsion, radius):
     inc = csr_matrix((np.concatenate([np.ones(m), -np.ones(m)]),
                       (np.concatenate([i, j]), np.concatenate([np.arange(m)] * 2))),
                      shape=(n, m))
-    extent = float((p.max(axis=0) - p.min(axis=0)).max()) if n else 0.0
-    t0 = max(0.1 * extent, k)
+    if t0 is None:
+        extent = float((p.max(axis=0) - p.min(axis=0)).max()) if n else 0.0
+        t0 = max(0.1 * extent, k)
     for it in range(iterations):
         q = p - p.mean(axis=0)
         if repulsion == "dense":
-            force = _dense_repulsion(q, k)
+            force = _dense_repulsion(q, k, weights)
         else:
-            force = _truncated_repulsion(q, k, radius * k)
+            force = _truncated_repulsion(q, k, radius * k, weights)
         if m:
             delta = q[j] - q[i]
             d = np.sqrt(np.einsum("ij,ij->i", delta, delta))
@@ -741,6 +1298,132 @@ def _numpy_layout(p, ends, rest, strength, iterations, k, repulsion, radius):
         scale = np.minimum(1, t / np.maximum(length, 1e-300))
         p += force * scale[:, None]
     return p
+
+
+def degenerate_triangles(mesh):
+    r"""
+    Return which triangles of ``mesh`` have no shape of their own.
+
+    A triangle is degenerate when it has a repeated point (the fan of a
+    loop that is not subdivided), when another triangle has the same three
+    points (the two sides of an edge in one face) or when it lies over a
+    segment whose two ends are those of another segment (a multiple edge
+    that is not subdivided). The layout of the mesh cannot open such a
+    triangle: its points are those of another triangle or of a segment.
+
+    OUTPUT: a boolean array of length
+    :meth:`~combisurf.surface_mesh.SurfaceMesh.num_triangles`
+
+    EXAMPLES::
+
+        sage: from combisurf import OrientedMap
+        sage: from combisurf.surface_mesh import SurfaceMesh
+        sage: from combisurf.layout.spatial_layout import degenerate_triangles
+        sage: genus2 = OrientedMap(fp="(0,1,~0,~1,2,3,~2,~3)")
+        sage: theta = OrientedMap(vp="(0,1,2)(~0,~2,~1)")
+        sage: tetrahedron = OrientedMap(fp="(0,1,2)(~0,3,4)(~1,~4,5)(~2,~5,~3)")
+        sage: for m, s in [(genus2, False), (genus2, True), (theta, False),
+        ....:              (theta, True), (tetrahedron, True)]:
+        ....:     d = degenerate_triangles(SurfaceMesh(m, subdivide=s))
+        ....:     print(len(d), int(d.sum()))
+        8 8
+        24 24
+        6 6
+        12 0
+        12 0
+    """
+    tri = mesh.triangles()
+    out = (tri[:, 0] == tri[:, 1]) | (tri[:, 1] == tri[:, 2]) | (tri[:, 2] == tri[:, 0])
+    _, inverse, count = np.unique(np.sort(tri, axis=1), axis=0, return_inverse=True,
+                                  return_counts=True)
+    out |= count[inverse.ravel()] > 1
+    seg = mesh.segments()
+    _, inverse, count = np.unique(np.sort(seg, axis=1), axis=0, return_inverse=True,
+                                  return_counts=True)
+    out |= (count[inverse.ravel()] > 1)[mesh.triangle_segments()]
+    return out
+
+
+# The temperature at the start of a round of the scaffolding, relative to k:
+# a move of half a side of the mesh at most, so that the round refines the
+# shape of the layout around the triangles cut and does not redo it.
+_ROUND_TEMPERATURE = 0.5
+
+# The size of the random move of a new point of the scaffolding, relative to
+# k: far above the floor of the squared distances in the repulsion
+# (sqrt(_FLOOR) = 0.01), so that two coinciding new points get a direction
+# apart, and far below the rest length of a half side.
+_JITTER = 0.05
+
+
+def _area_weights(scaffold, norm=None):
+    # The weight of each point: a third of the rest area of each of its
+    # triangles, divided by norm (by default their mean); a point of no
+    # triangle (its faces left out of the layout) has weight 1.
+    tri = scaffold["triangles"]
+    L = scaffold["side_rest"][scaffold["triangle_sides"]]
+    # Heron's formula in the form that is stable for thin triangles, on the
+    # lengths a >= b >= c.
+    a, b, c = np.sort(L, axis=1)[:, ::-1].T
+    area = 0.25 * np.sqrt(np.maximum(
+        (a + (b + c)) * (c - (a - b)) * (c + (a - b)) * (a + (b - c)), 0))
+    w = np.zeros(scaffold["num_points"])
+    np.add.at(w, tri.ravel(), np.repeat(area / 3, 3))
+    touched = np.zeros(len(w), dtype=bool)
+    touched[tri.ravel()] = True
+    if norm is None:
+        norm = float(w[touched].mean()) if touched.any() else 1.0
+    w /= norm
+    w[~touched] = 1.0
+    return w, norm
+
+
+def _scaffold_layout(mesh, p, k, rounds, iterations, seed, max_face_degree, opts):
+    # The rounds of the scaffolding after the layout of the mesh; p holds the
+    # positions of the points laid out, of shape (len(points), 3). Return the
+    # new positions of these points.
+    #
+    # The repulsion of a pair is multiplied by the weights of its points, the
+    # rest areas of their triangles: a cut replaces a triangle by smaller
+    # ones whose new points would otherwise each repel as much as a point of
+    # the mesh, so that a region cut finer would push the rest of the layout
+    # away and swell; weighted, the total weight of a region does not depend
+    # on how finely it is cut.
+    n = mesh.num_points()
+    large = resolve_hidden_faces(mesh, None, max_face_degree=max_face_degree)
+    S = layout_scaffold(mesh, k, max_face_degree=max_face_degree,
+                        face_lengths=opts["face_lengths"],
+                        spoke_strength=opts["spoke_strength"])
+    points = S["mesh_points"]
+    q = np.array(p, dtype=float)
+    # The centres left out are in hidden triangles only: any finite
+    # coordinates do for the crossing test.
+    full = np.zeros((3, n))
+    norm = _area_weights(S)[1]
+    rng = np.random.default_rng([seed, 1])
+    for r in range(rounds):
+        full[:, points] = q[:len(points)].T
+        bad = np.zeros(mesh.num_triangles(), dtype=bool)
+        bad[self_crossings(mesh, full, hidden_faces=large).ravel()] = True
+        if r == 0:
+            bad |= degenerate_triangles(mesh)
+        chosen = bad[S["triangle_origins"]]
+        if not chosen.any():
+            break
+        S, ends = cut_scaffold(S, np.unique(S["triangle_sides"][chosen]))
+        # The two triangles of a side cut have the same two ends, so a new
+        # point at their middle could coincide with another one (two
+        # occurrences of a side), and no force of the model separates two
+        # points at the same place: each new point moves by a small random
+        # vector.
+        mid = q[ends].mean(axis=1) + rng.uniform(-1, 1, (len(ends), 3)) * (_JITTER * k)
+        q = np.concatenate([q, mid])
+        ends_s, rest, strength = scaffold_springs(S, hinges=opts["hinges"],
+                                                  hinge_strength=opts["hinge_strength"])
+        weights = _area_weights(S, norm)[0]
+        _numpy_layout(q, ends_s, rest, strength, iterations, k, opts["repulsion"],
+                      opts["repulsion_radius"], t0=_ROUND_TEMPERATURE * k, weights=weights)
+    return q[:len(points)]
 
 
 def spatial_layout(mesh, pos=None, iterations=100, seed=0, implementation="numpy",
@@ -773,6 +1456,24 @@ def spatial_layout(mesh, pos=None, iterations=100, seed=0, implementation="numpy
       (``repulsion="dense"``), or restricted to the pairs closer than
       ``repulsion_radius * k`` and brought smoothly to 0 at that distance
       (``repulsion="truncated"``, through a k-d tree of scipy).
+
+      With ``scaffold=r``, the layout of the mesh is followed by at most
+      ``r`` rounds on a scaffold (:func:`layout_scaffold`), a finer
+      triangulation of the surface that exists during the layout only.
+      Each round finds the problematic triangles of the mesh: those that
+      cross another one (:func:`self_crossings`) and, in the first round,
+      the degenerate ones (:func:`degenerate_triangles`). It cuts the
+      triangles of the scaffold that lie in them by all their sides, and
+      the triangles beside them by their sides cut (:func:`cut_scaffold`),
+      places each new point near the middle of its side, and runs
+      ``scaffold_iterations`` iterations on all the points of the
+      scaffold, with its springs (:func:`scaffold_springs`) and a
+      temperature that starts at a fraction of ``k``: the round refines
+      the shape of the layout and does not redo it. In the repulsion of a
+      round, each point weighs the rest area of its triangles, so that a
+      cut does not change the weight of a region. A round without a
+      problematic triangle ends the rounds; with ``iterations=0``, the
+      rounds alone run from ``pos``.
 
     - ``"sage"``: ``spring_layout_fast(G, dim=3)`` of SageMath, which also
       centres and scales the result into the unit ball.
@@ -820,6 +1521,12 @@ def spatial_layout(mesh, pos=None, iterations=100, seed=0, implementation="numpy
     - ``hinge_strength`` -- a non-negative number (default ``0.1``), their
       strength relative to the segments
 
+    - ``scaffold`` -- a non-negative integer (default ``0``), the number of
+      rounds of the scaffolding
+
+    - ``scaffold_iterations`` -- a non-negative integer (default ``20``),
+      the iterations of each round
+
     .. TODO::
 
         The defaults of the keywords of ``"numpy"``, and the default
@@ -865,6 +1572,42 @@ def spatial_layout(mesh, pos=None, iterations=100, seed=0, implementation="numpy
         [3, 4, 2, 3]
         sage: pos = spatial_layout(mesh2, max_face_degree=3)
         sage: others = np.unique(mesh2.triangles()[mesh2.triangle_faces() == 1][:, 1:])
+        sage: bool(np.allclose(pos[:, mesh2.face_centre(1)], pos[:, others].mean(axis=1)))
+        True
+
+    The scaffolding opens the degenerate triangles of the map of genus 2
+    with one vertex and one face (all of them, with a repeated point when
+    it is not subdivided, and each with the same three points as another
+    one when it is) and of the theta graph that is not subdivided::
+
+        sage: genus2 = OrientedMap(fp="(0,1,~0,~1,2,3,~2,~3)")
+        sage: theta = OrientedMap(vp="(0,1,2)(~0,~2,~1)")
+        sage: for mm, s in [(genus2, False), (genus2, True), (theta, False)]:
+        ....:     mesh3 = SurfaceMesh(mm, subdivide=s)
+        ....:     a = spatial_layout(mesh3, scaffold=1)
+        ....:     b = spatial_layout(mesh3, scaffold=1)
+        ....:     c = spatial_layout(mesh3)
+        ....:     print(mesh3.num_triangles(), a.shape == (3, mesh3.num_points()),
+        ....:           bool(np.isfinite(a).all()), bool((a == b).all()), bool((a == c).all()))
+        8 True True True False
+        24 True True True False
+        6 True True True False
+
+    The layout of the tetrahedron has no crossing pair and no degenerate
+    triangle, so the scaffolding does nothing::
+
+        sage: X = spatial_layout(mesh)
+        sage: len(self_crossings(mesh, X))
+        0
+        sage: bool((spatial_layout(mesh, scaffold=2) == X).all())
+        True
+        sage: bool((spatial_layout(mesh, scaffold=0) == X).all())
+        True
+
+    A centre left out is still placed at the mean of the other points of its
+    triangles::
+
+        sage: pos = spatial_layout(mesh2, max_face_degree=3, scaffold=1)
         sage: bool(np.allclose(pos[:, mesh2.face_centre(1)], pos[:, others].mean(axis=1)))
         True
 
@@ -958,6 +1701,18 @@ def spatial_layout(mesh, pos=None, iterations=100, seed=0, implementation="numpy
         Traceback (most recent call last):
         ...
         TypeError: iterations must be an integer, got 1.50000000000000
+        sage: spatial_layout(mesh, scaffold=-1)
+        Traceback (most recent call last):
+        ...
+        ValueError: scaffold must be non-negative, got -1
+        sage: spatial_layout(mesh, scaffold=1.5)
+        Traceback (most recent call last):
+        ...
+        TypeError: scaffold must be an integer, got 1.50000000000000
+        sage: spatial_layout(mesh, scaffold=1, implementation="sage")
+        Traceback (most recent call last):
+        ...
+        ValueError: scaffold: the keywords of implementation='numpy' do not apply to 'sage'
         sage: spatial_layout(m)
         Traceback (most recent call last):
         ...
@@ -969,11 +1724,7 @@ def spatial_layout(mesh, pos=None, iterations=100, seed=0, implementation="numpy
         raise ValueError("implementation must be one of %s, got %r"
                          % (", ".join(repr(x) for x in IMPLEMENTATIONS), implementation))
     opts = _check_options(implementation, options)
-    if not isinstance(iterations, numbers.Integral):
-        raise TypeError("iterations must be an integer, got %s" % (iterations,))
-    iterations = operator.index(iterations)
-    if iterations < 0:
-        raise ValueError("iterations must be non-negative, got %d" % iterations)
+    iterations = _check_count("iterations", iterations)
     if not isinstance(seed, numbers.Integral):
         raise TypeError("seed must be an integer, got %s" % (seed,))
     seed = operator.index(seed)
@@ -1010,6 +1761,9 @@ def spatial_layout(mesh, pos=None, iterations=100, seed=0, implementation="numpy
         p = np.ascontiguousarray(pos[:, points].T)
         _numpy_layout(p, local[ends], rest, strength, iterations, k,
                       opts["repulsion"], opts["repulsion_radius"])
+        if opts["scaffold"]:
+            p = _scaffold_layout(mesh, p, k, opts["scaffold"], opts["scaffold_iterations"],
+                                 seed, max_face_degree, opts)
         pos[:, points] = p.T
     elif implementation == "sage":
         from sage.graphs.generic_graph_pyx import spring_layout_fast

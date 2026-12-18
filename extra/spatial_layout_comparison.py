@@ -18,7 +18,12 @@ of the faces of degree above ``MAX_FACE_DEGREE`` left out, in the columns
 - ``numpy-plain``: the own layout without the face terms (``PLAIN``), seeds
   0, 1 and 2;
 - ``numpy-faces``: the own layout with the face terms (``FACES``), seeds 0,
-  1 and 2.
+  1 and 2;
+- ``numpy-scaffold``: the own layout with the face terms and the rounds of
+  the scaffolding after it (``SCAFFOLD``: ``scaffold`` rounds of
+  ``scaffold_iterations`` iterations each, which cut finer the triangles
+  that cross or are degenerate), seeds 0, 1 and 2; its time includes the
+  rounds.
 
 Every seed gives the same initial positions to every implementation. Each
 layout (column) of a map runs in a fresh process. The pairs of triangles
@@ -64,6 +69,13 @@ SUBDIVIDES = (False, True)
 PLAIN = {"repulsion": "dense", "face_lengths": False, "hinges": False}
 FACES = {"repulsion": "dense", "face_lengths": True, "spoke_strength": 1.0,
          "hinges": True, "hinge_strength": 0.1}
+# The scaffolding after the layout of FACES, chosen by a tuning on the same
+# three maps, seeds 0 and 1, one parameter at a time around 2 rounds of 20
+# iterations: 2 rounds took fewer crossings in total than 1 and nearly as few
+# as 3 at about half the time of 3, and 20 iterations per round fewer than 10
+# and fewer than the plain layout with 40 more iterations; 50 per round took
+# fewer still, at more than twice the time.
+SCAFFOLD = dict(FACES, scaffold=2, scaffold_iterations=20)
 
 # Name, implementation, options and seeds of each layout.
 LAYOUTS = {
@@ -71,6 +83,7 @@ LAYOUTS = {
     "sage": ("sage", {}, (0, 1, 2)),
     "numpy-plain": ("numpy", PLAIN, (0, 1, 2)),
     "numpy-faces": ("numpy", FACES, (0, 1, 2)),
+    "numpy-scaffold": ("numpy", SCAFFOLD, (0, 1, 2)),
 }
 
 
@@ -152,8 +165,9 @@ def run_child(data, out, name, subdivide, layout):
 def parameters():
     def fmt(opts):
         return ",".join("%s=%s" % kv for kv in sorted(opts.items()))
-    return ("%d iterations, max_face_degree=%d, numpy-plain: %s, numpy-faces: %s"
-            % (ITERATIONS, MAX_FACE_DEGREE, fmt(PLAIN), fmt(FACES)))
+    return ("%d iterations, max_face_degree=%d, numpy-plain: %s, numpy-faces: %s, "
+            "numpy-scaffold: %s"
+            % (ITERATIONS, MAX_FACE_DEGREE, fmt(PLAIN), fmt(FACES), fmt(SCAFFOLD)))
 
 
 def main(data, out, names):
