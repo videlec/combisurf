@@ -61,6 +61,7 @@ EXAMPLES::
 # ****************************************************************************
 
 import copy
+import math
 import numbers
 import operator
 import os
@@ -82,12 +83,38 @@ VERTEX_COLOR = "#0d000f"
 # sizes of ``Graph.plot3d``), which is 300 user units of the SVG.
 #
 # An edge of 0.003 (0.9 user unit) is seen as a line on the coarse meshes
-# and does not hide the triangles on the fine ones. A dot of radius 0.008
-# (2.4 user units) is clearly wider than an edge, so that the vertices are
-# told from the bends of the edges, and on a map with thousands of vertices
-# the dots still leave the faces visible.
+# and does not hide the triangles on the fine ones.
 DEFAULT_EDGE_SIZE = 0.003
-DEFAULT_VERTEX_SIZE = 0.008
+
+# MAX_VERTEX_SIZE is the radius of a dot on a small map, wide enough to tell
+# a vertex from a bend of an edge. On a larger map the radius is
+# VERTEX_SIZE_FACTOR / sqrt(nv), since the distance between neighbouring
+# vertices goes as nv^-1/2 (see ``default_vertex_size``). Both are chosen
+# with ``extra/vertex_size.py``, whose output is:
+#
+#     map              vertices  edges  nearest    rule  max/nearest  rule/nearest
+#     genus2-one-face         1      4      nan  0.0080          nan           nan
+#     theta                   2      3   0.5957  0.0080         0.03          0.03
+#     tetrahedron             4      6   1.0032  0.0080         0.02          0.02
+#     torus-grid-3            9     18   0.3968  0.0080         0.04          0.04
+#     sample-M3-E100         21     38   0.2658  0.0080         0.06          0.06
+#     sample-Q1-E50          25     50   0.1035  0.0080         0.15          0.15
+#     sample-M1-E100         27     50   0.0889  0.0080         0.18          0.18
+#     torus-grid-12         144    288   0.1241  0.0080         0.13          0.13
+#     genus2-grid-8         190    384   0.0726  0.0073         0.22          0.20
+#     sample-M3-E1000       232    469   0.0383  0.0066         0.42          0.34
+#     sample-M1-E1000       250    500   0.0332  0.0063         0.48          0.38
+#     sample-Q1-E500        250    500   0.0289  0.0063         0.55          0.44
+#     sample-M3-E4000       973   1944   0.0182  0.0032         0.88          0.35
+#     sample-Q1-E2000      1000   2000   0.0174  0.0032         0.92          0.36
+#     sample-M1-E4000      1027   2000   0.0163  0.0031         0.98          0.38
+#     map1670              1242   1670   0.0132  0.0030         1.22          0.46
+#     map2525              1858   2525   0.0105  0.0030         1.52          0.57
+#     MAX_VERTEX_SIZE: 0.008
+#     VERTEX_SIZE_FACTOR: 0.1
+#     rule leaves the cap after 156 vertices, reaches the floor after 1111
+MAX_VERTEX_SIZE = 0.008
+VERTEX_SIZE_FACTOR = 0.1
 
 # Width of the stroke, in user units, that hides the seams (gaps of
 # antialiasing) between two opaque triangles.
@@ -116,7 +143,7 @@ DEFAULT_STYLE = {
     "two_sided": BACK_COLOR,
     "face_opacity": 0.5,
     "edge_size": DEFAULT_EDGE_SIZE,
-    "vertex_size": DEFAULT_VERTEX_SIZE,
+    "vertex_size": None,
     "shading": True,
     "hidden_faces": None,
 }
@@ -377,6 +404,34 @@ def mesh_cell_counts(mesh):
     return nv, ne, nf
 
 
+def default_vertex_size(nv):
+    r"""
+    Return the default radius of the dots of a map with ``nv`` vertices.
+
+    The sizes are fractions of the extent of the picture and the distance
+    between neighbouring vertices goes as `nv^{-1/2}`: the radius is
+    ``VERTEX_SIZE_FACTOR / sqrt(nv)``, at most ``MAX_VERTEX_SIZE``. It is at
+    least ``DEFAULT_EDGE_SIZE``, the default width of the edges, below which
+    a dot disappears under its edges.
+
+    EXAMPLES::
+
+        sage: from combisurf.spatial_plot import default_vertex_size
+        sage: default_vertex_size(4)
+        0.008
+        sage: default_vertex_size(156)
+        0.008
+        sage: round(default_vertex_size(190), 5)
+        0.00725
+        sage: default_vertex_size(1242)
+        0.003
+        sage: default_vertex_size(10**6)
+        0.003
+    """
+    return float(min(MAX_VERTEX_SIZE,
+                     max(DEFAULT_EDGE_SIZE, VERTEX_SIZE_FACTOR / math.sqrt(nv))))
+
+
 def _active_edges(mesh):
     r"""
     Return the sorted list of the active edges of the map of ``mesh``.
@@ -423,9 +478,15 @@ def resolve_style(mesh, style):
     cells = {"face_colors": nf, "edge_colors": ne, "vertex_colors": nv,
              "two_sided": nf, "face_opacity": nf, "edge_size": ne,
              "vertex_size": nv}
-    default = {k: _PARSERS[k](k, DEFAULT_STYLE[k]) for k in CELL_KEYS}
+    vertex_default = default_vertex_size(nv)
+
+    def parse_vertex_size(key, v):
+        return vertex_default if v is None else _parse_size(key, v)
+
+    parsers = dict(_PARSERS, vertex_size=parse_vertex_size)
+    default = {k: parsers[k](k, DEFAULT_STYLE[k]) for k in CELL_KEYS}
     edges = set(_active_edges(mesh))
-    values = {k: _cell_values(k, style[k], cells[k], _PARSERS[k], default[k],
+    values = {k: _cell_values(k, style[k], cells[k], parsers[k], default[k],
                               edges if k in ("edge_colors", "edge_size")
                               else None)
               for k in CELL_KEYS}
@@ -507,9 +568,12 @@ class SpatialPlot:
 
     - ``face_opacity`` -- a number between 0 and 1 (default 0.5)
 
-    - ``edge_size``, ``vertex_size`` -- the width of the edges and the radius
-      of the dots, in units of the picture normalised into the unit ball;
-      ``vertex_size=0`` draws no dot
+    - ``edge_size`` -- the width of the edges (default 0.003), in units of
+      the picture normalised into the unit ball
+
+    - ``vertex_size`` -- ``None`` (default) for a radius that follows the
+      number of vertices of the map (see :func:`default_vertex_size`), or a
+      radius in the same units; ``vertex_size=0`` draws no dot
 
     - ``shading`` -- boolean (default ``True``), flat shading on or off
 
@@ -569,6 +633,34 @@ class SpatialPlot:
         (6, 4)
         sage: count(SpatialPlot(mesh, pos, hidden_faces=False))
         (18, 4)
+
+    The default radius of the dots follows the number of vertices, and
+    ``None`` goes back to it::
+
+        sage: n = 200
+        sage: m200 = OrientedMap(fp=[[2 * i for i in range(n)],
+        ....:                        [2 * i + 1 for i in reversed(range(n))]])
+        sage: mesh200 = SurfaceMesh(m200)
+        sage: mesh200
+        Surface mesh with 202 points, 200 segments and 400 triangles
+        sage: pos200 = np.random.default_rng(0r).random((3r, mesh200.num_points()))
+        sage: P200 = SpatialPlot(mesh200, pos200)
+        sage: P200.style()['vertex_size'] is None
+        True
+        sage: def radii(P):
+        ....:     root = ET.fromstring(P.svg())
+        ....:     return sorted({e.get('r') for e in root.iter(NS + 'circle')})
+        sage: radii(P200)
+        ['2.12']
+        sage: P200.set_style(vertex_size=0.008)
+        sage: radii(P200)
+        ['2.40']
+        sage: P200.set_style(vertex_size={0.02: [0]})
+        sage: radii(P200)
+        ['2.12', '6.00']
+        sage: P200.set_style(vertex_size=None)
+        sage: radii(P200)
+        ['2.12']
 
     The front side of every triangle faces outwards, the normal having a
     positive scalar product with the position of the centre::
