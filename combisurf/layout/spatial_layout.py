@@ -10,8 +10,8 @@ other.
 :func:`spatial_layout` computes such coordinates by a spring layout of the
 graph of the mesh: the own layout of this module, on numpy and scipy
 arrays, which can use the faces of the mesh (the rest lengths of the spokes
-and springs across the sides of the triangles, :func:`layout_springs`), or
-the spring layouts of SageMath and of networkx. The own layout can refine
+and springs across the sides of the triangles, :func:`layout_springs`) and
+smooths the surface by a bending step, or the spring layouts of SageMath and of networkx. The own layout can refine
 its result on a scaffold, a triangulation of the surface finer than the
 mesh around the triangles that cross or have no shape of their own
 (:func:`layout_scaffold`, :func:`cut_scaffold`), which exists during the
@@ -483,6 +483,7 @@ NUMPY_OPTIONS = {
     "spoke_strength": 1.0,
     "hinges": True,
     "hinge_strength": 0.1,
+    "bending": 1.0,
     "scaffold": 0,
     "scaffold_iterations": 20,
 }
@@ -505,21 +506,21 @@ NUMPY_OPTIONS = {
 # triangles of the other faces, the centre of the largest face in the layout
 # or out of it, seeds 0, 1 and 2, subdivide=True:
 #
-#   map                   degree  next  points  in(0,1,2)       out(0,1,2)      in    out
-#   sample-M3-E4000+50    50      13    1927    541,362,525     515,420,729     1428  1664
-#   sample-M1-E4000+50    51      29    3290    2121,2111,2211  1809,2047,2364  6443  6220
-#   sample-M1-E4000+100   100     29    3283    1849,1970,1781  1811,1814,1963  5600  5588
-#   sample-M3-E4000+100   101     13    1902    432,382,255     432,549,227     1069  1208
-#   sample-M3-E4000+200   200     13    1855    380,403,327     478,520,278     1110  1276
-#   sample-M1-E4000+200   209     29    3248    1605,1836,1702  1545,1782,1793  5143  5120
-#   sample-M3-E4000+400   400     11    1760    286,398,370     305,287,390     1054  982
-#   sample-M1-E4000+400   408     29    3149    1323,1528,1559  1531,1488,1492  4410  4511
-#   sample-M3-E4000+800   800     11    1569    133,163,156     166,168,189     452   523
-#   sample-M1-E4000+800   810     29    2766    1100,1005,1123  1070,913,1134   3228  3117
-#   sample-M1-E4000+1600  1600    29    1793    302,313,203     201,266,241     818   708
-#   sample-M3-E4000+1600  1601    8     1165    0,9,1           9,17,26         10    52
-#   map1670               1938    30    2188    149,159,251     158,189,137     559   484
-#   map2525               2625    102   3347    428,507,454     379,307,430     1389  1116
+#   map                   degree  next  points  in(0,1,2)       out(0,1,2)     in    out
+#   sample-M3-E4000+50    50      13    1927    328,235,329     387,262,329    892   978
+#   sample-M1-E4000+50    51      29    3290    1131,1080,1036  1052,986,1205  3247  3243
+#   sample-M1-E4000+100   100     29    3283    1099,914,828    751,1061,941   2841  2753
+#   sample-M3-E4000+100   101     13    1902    333,268,307     270,333,232    908   835
+#   sample-M3-E4000+200   200     13    1855    442,310,233     345,466,150    985   961
+#   sample-M1-E4000+200   209     29    3248    831,916,1149    638,795,762    2896  2195
+#   sample-M3-E4000+400   400     11    1760    322,309,353     281,247,270    984   798
+#   sample-M1-E4000+400   408     29    3149    738,1000,915    663,675,698    2653  2036
+#   sample-M3-E4000+800   800     11    1569    163,152,108     121,139,67     423   327
+#   sample-M1-E4000+800   810     29    2766    728,610,464     401,341,362    1802  1104
+#   sample-M1-E4000+1600  1600    29    1793    130,223,192     61,67,108      545   236
+#   sample-M3-E4000+1600  1601    8     1165    12,27,2         0,16,25        41    41
+#   map1670               1938    30    2188    106,69,96       47,132,33      271   212
+#   map2525               2625    102   3347    317,250,299     139,146,148    866   433
 #   max_face_degree: 1937
 MAX_FACE_DEGREE = 200
 
@@ -562,7 +563,7 @@ def _check_options(implementation, options):
         opts[name] = bool(opts[name])
     opts["repulsion_radius"] = _check_number("repulsion_radius",
                                              opts["repulsion_radius"], positive=True)
-    for name in ("spoke_strength", "hinge_strength"):
+    for name in ("spoke_strength", "hinge_strength", "bending"):
         opts[name] = _check_number(name, opts[name])
     for name in ("scaffold", "scaffold_iterations"):
         opts[name] = _check_count(name, opts[name])
@@ -1316,12 +1317,35 @@ def _truncated_repulsion(q, k, radius, weights=None):
     return out
 
 
+def _umbrella_operator(edges, n):
+    # The umbrella operator of the graph on n points with the rows of edges
+    # (pairs of indices in range(n)), as a sparse CSR matrix: row i maps the
+    # coordinates of the points to the mean of the neighbours of i minus the
+    # point i. A double edge counts once. A point without neighbour has a
+    # zero row, its diagonal included, so that a step built on the operator
+    # leaves it in place instead of pulling it to the origin.
+    from scipy.sparse import csr_matrix, diags
+
+    edges = np.asarray(edges, dtype=np.int64).reshape(-1, 2)
+    A = csr_matrix((np.ones(2 * len(edges)),
+                    (np.concatenate([edges[:, 0], edges[:, 1]]),
+                     np.concatenate([edges[:, 1], edges[:, 0]]))), shape=(n, n))
+    A.sum_duplicates()
+    A.data[:] = 1
+    deg = np.asarray(A.sum(axis=1)).ravel()
+    mean = csr_matrix(A.multiply(1 / np.maximum(deg, 1)[:, None]))
+    return mean - diags(np.where(deg > 0, 1.0, 0.0), format="csr")
+
+
 def _numpy_layout(p, ends, rest, strength, iterations, k, repulsion, radius,
-                  t0=None, weights=None):
+                  t0=None, weights=None, solve=None):
     # The own spring layout on the points p of shape (n, 3), in place; see
     # spatial_layout for the model. The temperature starts at t0, or by
     # default at a tenth of the extent of p (k if larger); the weights, if
     # given, multiply the repulsion of a pair by the weights of its points.
+    # The solver, if given, maps one coordinate (a vector of length n) to
+    # its solve by the matrix of the bending step, which replaces each
+    # coordinate after the move of every iteration of the second half.
     from scipy.sparse import csr_matrix
 
     n = len(p)
@@ -1349,6 +1373,8 @@ def _numpy_layout(p, ends, rest, strength, iterations, k, repulsion, radius,
         length = np.sqrt(np.einsum("ij,ij->i", force, force))
         scale = np.minimum(1, t / np.maximum(length, 1e-300))
         p += force * scale[:, None]
+        if solve is not None and 2 * it >= iterations:
+            p[:] = np.stack([solve(p[:, x]) for x in range(3)], axis=1)
     return p
 
 
@@ -1512,6 +1538,17 @@ def spatial_layout(mesh, pos=None, iterations=100, seed=0, implementation="numpy
       (the rest lengths of the spokes, the hinges), which lowers the
       crossings.
 
+      With ``bending=c`` (``c > 0``, the default ``1.0``), each move of the
+      second half of the iterations of a call, a layout resumed from
+      ``pos`` included, is followed by a bending step: the points ``p``
+      laid out are replaced by the solution ``q`` of ``(I + c L^T L) q =
+      p``, ``L`` the umbrella operator (the mean of the neighbours minus
+      the point) of the graph of the points laid out. The hinges have a
+      rest length and only pull, which the repulsion stretches; the step
+      has none and smooths the surface, which lowers the crossings. It
+      also thins the surface of a small map made of long thin parts. The
+      rounds of the scaffolding do not apply it.
+
       With ``scaffold=r``, the layout of the mesh is followed by at most
       ``r`` rounds on a scaffold (:func:`layout_scaffold`), a finer
       triangulation of the surface that exists during the layout only.
@@ -1576,6 +1613,9 @@ def spatial_layout(mesh, pos=None, iterations=100, seed=0, implementation="numpy
     - ``hinge_strength`` -- a non-negative number (default ``0.1``), their
       strength relative to the segments
 
+    - ``bending`` -- a non-negative number (default ``1.0``), the constant
+      of the bending step; ``0`` for none
+
     - ``scaffold`` -- a non-negative integer (default ``0``), the number of
       rounds of the scaffolding
 
@@ -1624,6 +1664,21 @@ def spatial_layout(mesh, pos=None, iterations=100, seed=0, implementation="numpy
         ....:                      repulsion="truncated")
         sage: pos.shape, bool(np.isfinite(pos).all())
         ((3, 8), True)
+
+    The crossing pairs of the torus of 3 x 3 squares, at the seeds 0 to 4,
+    without and with the bending step::
+
+        sage: t = OrientedMap(fp=[[0, 2, 25, 11], [1, 23, 12, 14], [3, 4, 6, 29],
+        ....:                     [5, 15, 16, 18], [7, 8, 10, 33], [9, 19, 20, 22],
+        ....:                     [13, 35, 24, 26], [17, 27, 28, 30], [21, 31, 32, 34]])
+        sage: torus = SurfaceMesh(t)
+        sage: torus
+        Surface mesh with 18 points, 18 segments and 36 triangles
+        sage: [len(self_crossings(torus, spatial_layout(torus, seed=s, bending=0)))
+        ....:  for s in range(5)]
+        [8, 8, 12, 9, 9]
+        sage: [len(self_crossings(torus, spatial_layout(torus, seed=s))) for s in range(5)]
+        [0, 0, 12, 0, 0]
 
     The centre of the face of degree 4 left out, at the mean of the other
     points of its triangles::
@@ -1758,6 +1813,16 @@ def spatial_layout(mesh, pos=None, iterations=100, seed=0, implementation="numpy
         sage: [bool((x == y).all()) for x, y in [(a, b), (a, c), (b, c), (b, d), (c, d)]]
         [False, False, False, False, False]
 
+    The bending step changes the layout; with one iteration, which is not
+    in the second half, it does not run::
+
+        sage: a = spatial_layout(mesh, bending=0)
+        sage: bool((a == spatial_layout(mesh)).all())
+        False
+        sage: a = spatial_layout(mesh, iterations=1, bending=0)
+        sage: bool((a == spatial_layout(mesh, iterations=1)).all())
+        True
+
     The errors::
 
         sage: spatial_layout(mesh, implementation="igraph")
@@ -1809,6 +1874,18 @@ def spatial_layout(mesh, pos=None, iterations=100, seed=0, implementation="numpy
         Traceback (most recent call last):
         ...
         ValueError: scaffold: the keywords of implementation='numpy' do not apply to 'sage'
+        sage: spatial_layout(mesh, bending=-1)
+        Traceback (most recent call last):
+        ...
+        ValueError: bending must be a non-negative finite number, got -1.0
+        sage: spatial_layout(mesh, bending="a")
+        Traceback (most recent call last):
+        ...
+        TypeError: bending must be a real number, got 'a'
+        sage: spatial_layout(mesh, implementation="sage", bending=1)
+        Traceback (most recent call last):
+        ...
+        ValueError: bending: the keywords of implementation='numpy' do not apply to 'sage'
         sage: spatial_layout(m)
         Traceback (most recent call last):
         ...
@@ -1857,8 +1934,28 @@ def spatial_layout(mesh, pos=None, iterations=100, seed=0, implementation="numpy
         local = np.full(n, -1, dtype=np.int64)
         local[points] = np.arange(len(points))
         p = np.ascontiguousarray(pos[:, points].T)
+        solve = None
+        if opts["bending"] and iterations:
+            from scipy.sparse import identity
+            from scipy.sparse.linalg import factorized
+
+            # The bending step minimises |q - p|^2 + c |L q|^2, L the
+            # umbrella operator: it solves (I + c L^T L) q = p, a symmetric
+            # positive definite system for c >= 0, factorised once. The
+            # rows of L sum to zero, so L^T L kills the constant vectors:
+            # the step commutes with a translation of the points and keeps
+            # the barycentre of a connected layout fixed. The step is
+            # implicit because the same term as a force goes through the cap
+            # of the temperature on the sum of the forces: it has no effect
+            # at a small constant and makes the layout unstable at a large
+            # one. It starts at half of the iterations: from the first one it
+            # would flatten the whole surface before the layout has untangled
+            # the random positions.
+            L = _umbrella_operator(local[edges], len(points))
+            solve = factorized((identity(len(points), format="csc")
+                                + opts["bending"] * (L.T @ L)).tocsc())
         _numpy_layout(p, local[ends], rest, strength, iterations, k,
-                      opts["repulsion"], opts["repulsion_radius"])
+                      opts["repulsion"], opts["repulsion_radius"], solve=solve)
         if opts["scaffold"] and opts["scaffold_iterations"]:
             p = _scaffold_layout(mesh, p, k, opts["scaffold"], opts["scaffold_iterations"],
                                  seed, max_face_degree, opts)

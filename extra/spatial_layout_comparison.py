@@ -15,15 +15,17 @@ of the faces of degree above ``MAX_FACE_DEGREE`` left out, in the columns
 - ``networkx``: ``implementation="networkx"``, seed 0;
 - ``sage``: ``implementation="sage"``, seeds 0, 1 and 2, and once without
   iteration, which times its preparation alone (``sage-setup``);
-- ``numpy-plain``: the own layout without the face terms (``PLAIN``), seeds
-  0, 1 and 2;
-- ``numpy-faces``: the own layout with the face terms (``FACES``), seeds 0,
-  1 and 2;
-- ``numpy-scaffold``: the own layout with the face terms and the rounds of
-  the scaffolding after it (``SCAFFOLD``: ``scaffold`` rounds of
-  ``scaffold_iterations`` iterations each, which cut finer the triangles
-  that cross or are degenerate), seeds 0, 1 and 2; its time includes the
-  rounds.
+- ``numpy-plain``: the own layout without the face terms and without the
+  bending step (``PLAIN``), seeds 0, 1 and 2;
+- ``numpy-faces``: the own layout with the face terms, without the bending
+  step (``FACES``), seeds 0, 1 and 2;
+- ``numpy-bending``: the own layout with the face terms and the bending
+  step (``BENDING``, the default of the layout), seeds 0, 1 and 2;
+- ``numpy-scaffold``: the own layout with the face terms, without the
+  bending step, and the rounds of the scaffolding after it (``SCAFFOLD``:
+  ``scaffold`` rounds of ``scaffold_iterations`` iterations each, which
+  cut finer the triangles that cross or are degenerate), seeds 0, 1 and 2;
+  its time includes the rounds.
 
 Every seed gives the same initial positions to every implementation. Each
 layout (column) of a map runs in a fresh process. The pairs of triangles
@@ -64,10 +66,15 @@ SUBDIVIDES = (False, True)
 # dense repulsion, since the truncated one at radii 2, 3 and 5 k added
 # crossings on two of the three maps; with the face terms, the spoke rest
 # lengths with hinges of strength 0.1, the fewest crossings in total among
-# the strengths 0.1 to 1 of the hinges and 0.5 to 2 of the spokes.
-PLAIN = {"repulsion": "dense", "face_lengths": False, "hinges": False}
+# the strengths 0.1 to 1 of the hinges and 0.5 to 2 of the spokes. Both
+# without the bending step.
+PLAIN = {"repulsion": "dense", "face_lengths": False, "hinges": False, "bending": 0.0}
 FACES = {"repulsion": "dense", "face_lengths": True, "spoke_strength": 1.0,
-         "hinges": True, "hinge_strength": 0.1}
+         "hinges": True, "hinge_strength": 0.1, "bending": 0.0}
+# The layout of FACES with the bending step of constant 1, the default of
+# the layout: the constant 3 gave the same total of crossings on the test
+# maps, and flattens the small maps more.
+BENDING = dict(FACES, bending=1.0)
 # The layout of FACES followed by 2 rounds of 20 iterations of the
 # scaffolding, the variant the column numpy-scaffold measures.
 SCAFFOLD = dict(FACES, scaffold=2, scaffold_iterations=20)
@@ -78,6 +85,7 @@ LAYOUTS = {
     "sage": ("sage", {}, (0, 1, 2)),
     "numpy-plain": ("numpy", PLAIN, (0, 1, 2)),
     "numpy-faces": ("numpy", FACES, (0, 1, 2)),
+    "numpy-bending": ("numpy", BENDING, (0, 1, 2)),
     "numpy-scaffold": ("numpy", SCAFFOLD, (0, 1, 2)),
 }
 
@@ -161,8 +169,9 @@ def parameters():
     def fmt(opts):
         return ",".join("%s=%s" % kv for kv in sorted(opts.items()))
     return ("%d iterations, max_face_degree=%d, numpy-plain: %s, numpy-faces: %s, "
-            "numpy-scaffold: %s"
-            % (ITERATIONS, MAX_FACE_DEGREE, fmt(PLAIN), fmt(FACES), fmt(SCAFFOLD)))
+            "numpy-bending: %s, numpy-scaffold: %s"
+            % (ITERATIONS, MAX_FACE_DEGREE, fmt(PLAIN), fmt(FACES), fmt(BENDING),
+               fmt(SCAFFOLD)))
 
 
 def main(data, out, names):
