@@ -11,11 +11,11 @@ other.
 graph of the mesh: the own layout of this module, on numpy and scipy
 arrays, which can use the faces of the mesh (the rest lengths of the spokes
 and springs across the sides of the triangles, :func:`layout_springs`) and
-smooths the surface by a bending step, or the spring layouts of SageMath and of networkx. The own layout can refine
-its result on a scaffold, a triangulation of the surface finer than the
-mesh around the triangles that cross or have no shape of their own
-(:func:`layout_scaffold`, :func:`cut_scaffold`), which exists during the
-layout only.
+smooths the surface by a bending step, or the spring layouts of SageMath and
+of networkx. The own layout can refine its result on a scaffold, a
+triangulation of the surface finer than the mesh around the triangles that
+cross or have no shape of their own (:func:`layout_scaffold`,
+:func:`cut_scaffold`), which exists during the layout only.
 
 EXAMPLES::
 

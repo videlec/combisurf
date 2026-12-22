@@ -100,21 +100,21 @@ DEFAULT_EDGE_SIZE = 0.003
 #     sample-M3-E100         21     38   0.1932  0.0080         0.08          0.08
 #     sample-Q1-E50          25     50   0.0708  0.0080         0.23          0.23
 #     sample-M1-E100         27     50   0.0469  0.0080         0.34          0.34
-#     torus-grid-12         144    288   0.1094  0.0080         0.15          0.15
-#     genus2-grid-8         190    384   0.0659  0.0073         0.24          0.22
-#     sample-M3-E1000       232    469   0.0294  0.0066         0.54          0.45
-#     sample-M1-E1000       250    500   0.0209  0.0063         0.77          0.60
-#     sample-Q1-E500        250    500   0.0297  0.0063         0.54          0.43
-#     sample-M3-E4000       973   1944   0.0149  0.0032         1.08          0.43
-#     sample-Q1-E2000      1000   2000   0.0135  0.0032         1.18          0.47
-#     sample-M1-E4000      1027   2000   0.0093  0.0031         1.72          0.67
+#     torus-grid-12         144    288   0.1094  0.0067         0.15          0.12
+#     genus2-grid-8         190    384   0.0659  0.0058         0.24          0.18
+#     sample-M3-E1000       232    469   0.0294  0.0053         0.54          0.36
+#     sample-M1-E1000       250    500   0.0209  0.0051         0.77          0.48
+#     sample-Q1-E500        250    500   0.0297  0.0051         0.54          0.34
+#     sample-M3-E4000       973   1944   0.0149  0.0030         1.08          0.40
+#     sample-Q1-E2000      1000   2000   0.0135  0.0030         1.18          0.44
+#     sample-M1-E4000      1027   2000   0.0093  0.0030         1.72          0.65
 #     map1670              1242   1670   0.0086  0.0030         1.85          0.70
 #     map2525              1858   2525   0.0072  0.0030         2.21          0.83
 #     MAX_VERTEX_SIZE: 0.008
-#     VERTEX_SIZE_FACTOR: 0.1
-#     rule leaves the cap after 156 vertices, reaches the floor after 1111
+#     VERTEX_SIZE_FACTOR: 0.08
+#     rule leaves the cap after 100 vertices, reaches the floor after 711
 MAX_VERTEX_SIZE = 0.008
-VERTEX_SIZE_FACTOR = 0.1
+VERTEX_SIZE_FACTOR = 0.08
 
 # Width of the stroke, in user units, that hides the seams (gaps of
 # antialiasing) between two opaque triangles.
@@ -419,10 +419,10 @@ def default_vertex_size(nv):
         sage: from combisurf.spatial_plot import default_vertex_size
         sage: default_vertex_size(4)
         0.008
-        sage: default_vertex_size(156)
+        sage: default_vertex_size(100)
         0.008
         sage: round(default_vertex_size(190), 5)
-        0.00725
+        0.0058
         sage: default_vertex_size(1242)
         0.003
         sage: default_vertex_size(10**6)
@@ -651,13 +651,13 @@ class SpatialPlot:
         ....:     root = ET.fromstring(P.svg())
         ....:     return sorted({e.get('r') for e in root.iter(NS + 'circle')})
         sage: radii(P200)
-        ['2.12']
+        ['1.70']
         sage: P200.set_style(vertex_size=0.008)
         sage: radii(P200)
         ['2.40']
         sage: P200.set_style(vertex_size={0.02: [0]})
         sage: radii(P200)
-        ['2.12', '6.00']
+        ['1.70', '6.00']
 
     The key ``None`` of a dictionary gives the default radius to its
     vertices::
@@ -665,13 +665,13 @@ class SpatialPlot:
         sage: P200.set_style(vertex_size={None: [0], 0.02: [1]})
         sage: r = [e.get('r') for e in ET.fromstring(P200.svg()).iter(NS + 'circle')]
         sage: len(r), sorted(set(r)), r.count('6.00')
-        (200, ['2.12', '6.00'], 1)
+        (200, ['1.70', '6.00'], 1)
         sage: P200.set_style(vertex_size={None: [0, 1]})
         sage: radii(P200)
-        ['2.12']
+        ['1.70']
         sage: P200.set_style(vertex_size=None)
         sage: radii(P200)
-        ['2.12']
+        ['1.70']
 
     The front side of every triangle faces outwards, the normal having a
     positive scalar product with the position of the centre::
